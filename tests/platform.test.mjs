@@ -1,0 +1,408 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { levelFor, questions } from '../server/questions.mjs';
+const dir = mkdtempSync(join(tmpdir(), 'classroom-test-'));
+let backend,
+  mock,
+  base,
+  cookieA,
+  cookieB,
+  teacher,
+  seen = [],
+  slow = false,
+  broken = false,
+  upstreamError = false;
+const password = 'Test-Password-123!';
+async function call(path, method = 'GET', data, cookie, extra = {}) {
+  const r = await fetch(base + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Classroom-Request': '1',
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...extra,
+    },
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  });
+  return r;
+}
+async function data(...args) {
+  const r = await call(...args);
+  return [r.status, await r.json()];
+}
+const env = {
+  ...process.env,
+  DB_PATH: join(dir, 'db.sqlite'),
+  HOST: '127.0.0.1',
+  OMLX_MODEL: 'TEST-QWEN',
+  OMLX_API_KEY: 'TEST-KEY',
+  MODEL_TIMEOUT_MS: '3000',
+  MAX_CONCURRENT: '1',
+};
+async function account(id, role) {
+  const child = spawn(
+    process.execPath,
+    ['server/manage.mjs', 'create', id, id, role],
+    { env: { ...env, ACCOUNT_PASSWORD: password }, stdio: 'pipe' },
+  );
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0);
+}
+async function login(id) {
+  const r = await call('/api/login', 'POST', { id, password });
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+  return r.headers.get('set-cookie').split(';')[0];
+}
+before(async () => {
+  mock = http.createServer(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer TEST-KEY') {
+      res.writeHead(401);
+      return res.end();
+    }
+    if (req.url === '/v1/models') {
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ data: [{ id: 'TEST-QWEN' }] }));
+    }
+    if (req.url === '/v1/chat/completions') {
+      let body = '';
+      for await (const c of req) body += c;
+      seen.push(JSON.parse(body));
+      if (upstreamError) {
+        res.writeHead(500);
+        return res.end('private upstream diagnostics');
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(
+        'data: ' +
+          JSON.stringify({
+            choices: [{ delta: { reasoning_content: 'not for student' } }],
+          }) +
+          '\n\n',
+      );
+      if (slow) await new Promise((r) => setTimeout(r, 250));
+      res.write(
+        'data: ' +
+          JSON.stringify({
+            choices: [{ delta: { content: '先检查循环条件。' } }],
+          }) +
+          '\n\n',
+      );
+      if (!broken) res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  mock.listen(0, '127.0.0.1');
+  await once(mock, 'listening');
+  env.OMLX_BASE_URL = `http://127.0.0.1:${mock.address().port}/v1`;
+  await account('student_a', 'student');
+  await account('student_b', 'student');
+  await account('teacher', 'teacher');
+  backend = spawn(process.execPath, ['server/index.mjs'], {
+    env: { ...env, PORT: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const output = await new Promise((resolve, reject) => {
+    backend.stdout.once('data', (c) => resolve(c.toString()));
+    backend.once('error', reject);
+    setTimeout(() => reject(Error('startup timeout')), 10000).unref();
+  });
+  base = output.trim().split(' ').pop(); // server logs actual bound port
+  cookieA = await login('student_a');
+  cookieB = await login('student_b');
+  teacher = await login('teacher');
+});
+after(async () => {
+  if (backend) {
+    backend.kill();
+    await once(backend, 'exit');
+  }
+  if (mock) {
+    mock.closeAllConnections();
+    await new Promise((r) => mock.close(r));
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+test('分层规则与知识点题库完整性', () => {
+  assert.equal(levelFor([]), 1);
+  assert.equal(levelFor([{ correct: 1 }, { correct: 1 }, { correct: 1 }]), 2);
+  assert.equal(
+    levelFor([
+      { correct: 1 },
+      { correct: 1 },
+      { correct: 1 },
+      { correct: 0 },
+      { correct: 0 },
+    ]),
+    1,
+  );
+  assert.equal(levelFor(Array.from({ length: 20 }, () => ({ correct: 1 }))), 3);
+  assert.equal(questions.length, 15);
+});
+test('未登录拦截、错误密码、CSRF 与角色保护', async () => {
+  assert.equal((await call('/api/conversations')).status, 401);
+  assert.equal(
+    (await call('/api/login', 'POST', { id: 'student_a', password: 'wrong' }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (
+      await call('/api/conversations', 'POST', {}, cookieA, {
+        'X-Classroom-Request': '0',
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call('/api/conversations', 'POST', {}, cookieA, {
+        Origin: 'https://evil.example',
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await call('/api/teacher/records', 'GET', undefined, cookieA)).status,
+    403,
+  );
+  assert.equal(
+    (await call('/api/teacher/records', 'GET', undefined, teacher)).status,
+    200,
+  );
+});
+test('对话流、提示层级、历史保存和账号隔离', async () => {
+  const [code, c] = await data(
+    '/api/conversations',
+    'POST',
+    { topic: '循环结构', mode: '程序调试' },
+    cookieA,
+  );
+  assert.equal(code, 201);
+  assert.equal(
+    (await call('/api/conversations/' + c.id, 'GET', undefined, cookieB))
+      .status,
+    404,
+  );
+  for (let i = 1; i <= 3; i++) {
+    const r = await call(
+      '/api/chat',
+      'POST',
+      { conversationId: c.id, content: '循环条件怎么判断？' },
+      cookieA,
+    );
+    assert.equal(r.status, 200);
+    const stream = await r.text();
+    assert.match(stream, /先检查循环条件/);
+    assert.match(stream, /"type":"done"/);
+    assert.doesNotMatch(stream, /not for student/);
+    assert.match(seen.at(-1).messages[0].content, new RegExp(`提示层级${i}`));
+    assert.equal(seen.at(-1).model, 'TEST-QWEN');
+  }
+  const [, history] = await data(
+    '/api/conversations/' + c.id,
+    'GET',
+    undefined,
+    cookieA,
+  );
+  assert.equal(history.length, 6);
+  assert.equal(
+    (
+      await call(
+        '/api/chat',
+        'POST',
+        { conversationId: c.id, content: 'read' },
+        cookieB,
+      )
+    ).status,
+    404,
+  );
+  const [, others] = await data(
+    '/api/conversations',
+    'GET',
+    undefined,
+    cookieB,
+  );
+  assert.equal(others.length, 0);
+});
+test('模型错误和流中断不保存半轮对话，错误不泄露上游内容', async () => {
+  const [, c] = await data(
+    '/api/conversations',
+    'POST',
+    { topic: '数组', mode: '启发式答疑' },
+    cookieA,
+  );
+  upstreamError = true;
+  let r = await call(
+    '/api/chat',
+    'POST',
+    { conversationId: c.id, content: '测试接口错误' },
+    cookieA,
+  );
+  assert.equal(r.status, 502);
+  assert.doesNotMatch(await r.text(), /private upstream/);
+  upstreamError = false;
+  broken = true;
+  r = await call(
+    '/api/chat',
+    'POST',
+    { conversationId: c.id, content: '测试流中断' },
+    cookieA,
+  );
+  assert.match(await r.text(), /"type":"error"/);
+  broken = false;
+  const [, history] = await data(
+    '/api/conversations/' + c.id,
+    'GET',
+    undefined,
+    cookieA,
+  );
+  assert.equal(history.length, 0);
+});
+test('并发限制及同一账号防重复提交', async () => {
+  const [, a] = await data(
+    '/api/conversations',
+    'POST',
+    { topic: '函数', mode: '启发式答疑' },
+    cookieA,
+  );
+  const [, b] = await data(
+    '/api/conversations',
+    'POST',
+    { topic: '函数', mode: '启发式答疑' },
+    cookieB,
+  );
+  slow = true;
+  const first = await call(
+    '/api/chat',
+    'POST',
+    { conversationId: a.id, content: '解释形参' },
+    cookieA,
+  );
+  assert.equal(
+    (
+      await call(
+        '/api/chat',
+        'POST',
+        { conversationId: a.id, content: '重复' },
+        cookieA,
+      )
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await call(
+        '/api/chat',
+        'POST',
+        { conversationId: b.id, content: '另一个学生' },
+        cookieB,
+      )
+    ).status,
+    429,
+  );
+  await first.text();
+  slow = false;
+});
+test('客观判题、禁止重放、错题隔离及教师统计', async () => {
+  const [, q] = await data(
+    '/api/practice?topic=' + encodeURIComponent('循环结构'),
+    'GET',
+    undefined,
+    cookieB,
+  );
+  assert.equal(q.level, 1);
+  assert.equal(q.answer, undefined);
+  assert.equal(q.explanation, undefined);
+  const [status, r] = await data(
+    '/api/practice',
+    'POST',
+    { ticket: q.ticket, answer: '2' },
+    cookieB,
+  );
+  assert.equal(status, 200);
+  assert.equal(r.correct, false);
+  assert.equal(
+    (
+      await call(
+        '/api/practice',
+        'POST',
+        { ticket: q.ticket, answer: '3' },
+        cookieB,
+      )
+    ).status,
+    409,
+  );
+  const [, notes] = await data('/api/mistakes', 'GET', undefined, cookieB);
+  assert.equal(notes.length, 1);
+  await call(
+    '/api/mistakes/' + notes[0].id,
+    'PATCH',
+    { resolved: true },
+    cookieA,
+  );
+  assert.equal(
+    (await data('/api/mistakes', 'GET', undefined, cookieB))[1][0].resolved,
+    0,
+  );
+  await call(
+    '/api/mistakes/' + notes[0].id,
+    'PATCH',
+    { resolved: true },
+    cookieB,
+  );
+  assert.equal(
+    (await data('/api/mistakes', 'GET', undefined, cookieB))[1][0].resolved,
+    1,
+  );
+  const [, report] = await data(
+    '/api/teacher/records',
+    'GET',
+    undefined,
+    teacher,
+  );
+  assert.equal(report.students.find((s) => s.id === 'student_b').attempts, 1);
+});
+test('密码修改撤销所有会话、退出生效', async () => {
+  const second = await login('student_b');
+  assert.equal(
+    (
+      await call(
+        '/api/password',
+        'POST',
+        { oldPassword: password, newPassword: 'Replacement-Password-456!' },
+        cookieB,
+      )
+    ).status,
+    200,
+  );
+  assert.equal((await call('/api/me', 'GET', undefined, cookieB)).status, 401);
+  assert.equal((await call('/api/me', 'GET', undefined, second)).status, 401);
+  assert.equal((await call('/api/logout', 'POST', {}, cookieA)).status, 200);
+  assert.equal((await call('/api/me', 'GET', undefined, cookieA)).status, 401);
+});
+test('登录限流和静态入口', async () => {
+  let r;
+  for (let i = 0; i < 11; i++)
+    r = await call('/api/login', 'POST', {
+      id: 'missing',
+      password: 'incorrect',
+    });
+  assert.equal(r.status, 429);
+  const page = await fetch(base + '/');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /C 语言学习室/);
+  assert.match(
+    page.headers.get('content-security-policy'),
+    /frame-ancestors 'none'/,
+  );
+});
