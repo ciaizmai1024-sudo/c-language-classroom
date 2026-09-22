@@ -10,6 +10,7 @@ import {
   CircleHelp,
   ShieldCheck,
   RotateCcw,
+  FileText,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -54,6 +55,21 @@ type Question = {
   repeated: boolean;
 };
 type Result = { correct: boolean; answer: string; explanation: string };
+type HomeworkFile = {
+  name: string;
+  type: string;
+  size: number;
+  modified: number;
+  url: string;
+  downloadUrl: string;
+};
+type ModelConfig = {
+  id: number;
+  name: string;
+  base_url: string;
+  model: string;
+  is_default: number;
+};
 type Records = {
   students: {
     id: string;
@@ -157,7 +173,11 @@ export default function Home() {
     [loadingConversation, setLoadingConversation] = useState(false);
   const [mistakes, setMistakes] = useState<Mistake[]>([]),
     [progress, setProgress] = useState<Progress[]>([]),
-    [records, setRecords] = useState<Records | null>(null);
+    [records, setRecords] = useState<Records | null>(null),
+    [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]),
+    [homework, setHomework] = useState<HomeworkFile[]>([]),
+    [homeworkPreview, setHomeworkPreview] =
+      useState<HomeworkFile | null>(null);
   const [question, setQuestion] = useState<Question | null>(null),
     [answer, setAnswer] = useState(''),
     [result, setResult] = useState<Result | null>(null),
@@ -179,6 +199,19 @@ export default function Home() {
   async function checkModel() {
     setStatus(await api('/status'));
   }
+  async function loadModelConfigs() {
+    if (user?.role === 'teacher')
+      setModelConfigs(await api<ModelConfig[]>('/teacher/models'));
+  }
+  async function loadHomework() {
+    const files = await api<HomeworkFile[]>('/homework');
+    setHomework(files);
+    setHomeworkPreview((current) =>
+      current && files.some((file) => file.name === current.name)
+        ? current
+        : files.find((file) => file.type === 'pdf') || null,
+    );
+  }
   function clearUser() {
     abort.current?.abort();
     requestVersion.current++;
@@ -192,6 +225,8 @@ export default function Home() {
     setQuestion(null);
     setResult(null);
     setStatus(null);
+    setHomework([]);
+    setHomeworkPreview(null);
     setInput('');
     setTab('chat');
   }
@@ -214,11 +249,34 @@ export default function Home() {
     if (user) {
       refresh().catch((e) => setError(e.message));
       checkModel().catch((e) => setError(e.message));
+      loadModelConfigs().catch((e) => setError(e.message));
+      loadHomework().catch((e) => setError(e.message));
+      if (window.location.pathname === '/homework') setTab('homework');
     }
   }, [user]);
   useEffect(() => {
     end.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
   }, [messages]);
+  async function uploadHomework(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const input = form.elements.namedItem('homework-file') as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) throw Error('请选择作业文件。');
+    const data = new FormData();
+    data.append('file', file);
+    const r = await fetch('/api/teacher/homework', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Classroom-Request': '1' },
+      body: data,
+    });
+    const value = (await r.json()) as { error?: string };
+    if (!r.ok) throw Error(value.error || '上传失败，请重试。');
+    form.reset();
+    await loadHomework();
+    setNotice('作业上传成功，学生刷新页面后即可查看。');
+  }
   async function act(fn: () => Promise<void>) {
     setError('');
     setNotice('');
@@ -505,6 +563,7 @@ export default function Home() {
                 act(async () =>
                   setRecords(await api<Records>('/teacher/records')),
                 );
+              if (v === 'homework') act(loadHomework);
             }
           }}
         >
@@ -514,6 +573,9 @@ export default function Home() {
             </TabsTrigger>
             <TabsTrigger value="practice" disabled={sending}>
               分层练习
+            </TabsTrigger>
+            <TabsTrigger value="homework" disabled={sending}>
+              教师作业
             </TabsTrigger>
             <TabsTrigger value="mistakes" disabled={sending}>
               我的错题
@@ -595,9 +657,6 @@ export default function Home() {
                     onChange={setMode}
                     disabled={!!active || sending}
                   />
-                  <span className="model-name" title={status?.model}>
-                    {status?.model || 'oMLX'}
-                  </span>
                 </div>
                 <div
                   className="chat-messages"
@@ -721,6 +780,90 @@ export default function Home() {
                 </form>
               </section>
             </div>
+          </TabsContent>
+          <TabsContent value="homework">
+            <section className="content-panel homework-panel">
+              <div className="section-heading">
+                <div>
+                  <h2>教师布置的作业</h2>
+                  <p>查看 PDF 作业，或下载 Word 文档完成作业。</p>
+                </div>
+                <Button
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => act(loadHomework)}
+                >
+                  刷新作业
+                </Button>
+              </div>
+              {user.role === 'teacher' && (
+                <form
+                  className="homework-upload"
+                  onSubmit={(e) => act(() => uploadHomework(e))}
+                >
+                  <Input
+                    name="homework-file"
+                    type="file"
+                    accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    required
+                  />
+                  <Button type="submit" disabled={pending}>
+                    上传作业
+                  </Button>
+                  <small>支持 PDF、DOC、DOCX，单个文件最大 25 MB；同名文件会替换旧文件。</small>
+                </form>
+              )}
+              {!homework.length ? (
+                <p className="empty-state">
+                  教师暂未发布作业。发布后刷新此页面即可查看。
+                </p>
+              ) : (
+                <div className="homework-layout">
+                  <div className="homework-list">
+                    {homework.map((file) => (
+                      <article className="homework-item" key={file.name}>
+                        <FileText size={22} />
+                        <div>
+                          <strong>{file.name}</strong>
+                          <small>
+                            {file.type.toUpperCase()} ·{' '}
+                            {file.size < 1024 * 1024
+                              ? `${Math.ceil(file.size / 1024)} KB`
+                              : `${(file.size / 1024 / 1024).toFixed(1)} MB`}
+                          </small>
+                        </div>
+                        <span className="homework-actions">
+                          {file.type === 'pdf' && (
+                            <Button
+                              variant="outline"
+                              onClick={() => setHomeworkPreview(file)}
+                            >
+                              预览
+                            </Button>
+                          )}
+                          <a
+                            className="homework-download"
+                            href={file.downloadUrl}
+                            download
+                          >
+                            下载
+                          </a>
+                        </span>
+                      </article>
+                    ))}
+                  </div>
+                  {homeworkPreview && (
+                    <div className="homework-preview">
+                      <h3>{homeworkPreview.name}</h3>
+                      <iframe
+                        title={homeworkPreview.name}
+                        src={homeworkPreview.url}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
           </TabsContent>
           <TabsContent value="practice">
             <section className="content-panel">
@@ -978,6 +1121,41 @@ export default function Home() {
             </section>
           </TabsContent>
           <TabsContent value="settings">
+            {user.role === 'teacher' && (
+              <section className="content-panel">
+                <h2>模型 API 配置</h2>
+                <p className="muted">可保存多个 OpenAI 兼容 API，设为默认后新对话将使用该配置。</p>
+                <form className="password-form" onSubmit={(e) => {
+                  e.preventDefault();
+                  const f = new FormData(e.currentTarget);
+                  act(async () => {
+                    await api('/teacher/models', 'POST', {
+                      name: f.get('model-name'), baseUrl: f.get('base-url'), apiKey: f.get('api-key'), model: f.get('model-id'), isDefault: f.get('default') === 'on',
+                    });
+                    (e.target as HTMLFormElement).reset();
+                    await loadModelConfigs();
+                    await checkModel();
+                    setNotice('模型 API 配置已保存。');
+                  });
+                }}>
+                  <label>配置名称<Input name="model-name" required placeholder="例如：本机 oMLX" /></label>
+                  <label>API 地址<Input name="base-url" required placeholder="http://127.0.0.1:11434/v1" /></label>
+                  <label>API Key<Input name="api-key" type="password" autoComplete="off" placeholder="可留空" /></label>
+                  <label>模型 ID<Input name="model-id" required placeholder="从模型列表复制精确 ID" /></label>
+                  <label><input name="default" type="checkbox" /> 保存为默认配置</label>
+                  <Button type="submit" disabled={pending}>保存模型配置</Button>
+                </form>
+                {modelConfigs.map((m) => (
+                  <div className="section-heading" key={m.id}>
+                    <span><strong>{m.name}</strong> · {m.model}<small>{m.base_url}</small></span>
+                    <span>
+                      {m.is_default ? '当前默认' : <Button variant="outline" disabled={pending} onClick={() => act(async () => { await api('/teacher/models/' + m.id, 'PATCH', { isDefault: true }); await loadModelConfigs(); await checkModel(); })}>设为默认</Button>}
+                      <Button variant="ghost" disabled={pending} onClick={() => act(async () => { await api('/teacher/models/' + m.id, 'DELETE'); await loadModelConfigs(); await checkModel(); })}>删除</Button>
+                    </span>
+                  </div>
+                ))}
+              </section>
+            )}
             <section className="content-panel">
               <h2>修改密码</h2>
               <p className="muted">

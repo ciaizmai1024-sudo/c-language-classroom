@@ -19,7 +19,7 @@ run(
 );
 writeFileSync(
   'data/首次登录.txt',
-  `C 语言学习室\n\n教师账号：teacher\n初始密码：${password}\n\n本机地址：http://127.0.0.1:${process.env.PORT || 3000}\n首次登录后，请在“账号设置”中修改密码，再删除本文件。\n学生账号通过 README 中的命令创建或批量导入。\n`,
+  `C 语言学习室\n\n教师账号：teacher\n初始密码：${password}\n\n服务监听：${process.env.HOST || '0.0.0.0'}:${process.env.PORT || 3000}\n本机访问：http://127.0.0.1:${process.env.PORT || 3000}\n局域网访问：http://Mac的局域网IP:${process.env.PORT || 3000}\n首次登录后，请在“账号设置”中修改密码，再删除本文件。\n学生账号通过 README 中的命令创建或批量导入。\n`,
   { mode: 0o600 },
 );
 console.log(

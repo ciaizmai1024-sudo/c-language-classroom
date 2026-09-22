@@ -1,6 +1,7 @@
 #!/bin/zsh
 cd "$(dirname "$0")"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+export HOST="0.0.0.0"
 if ! command -v node >/dev/null; then
  echo '请先安装 Node.js 22.13 或更新版本。'; read; exit 1
 fi

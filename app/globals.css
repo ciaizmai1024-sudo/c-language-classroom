@@ -664,6 +664,101 @@ h3 {
 .content-panel > p {
   margin: 12px 0 24px;
 }
+.homework-upload {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #f6f9fc;
+  border: 1px dashed #b9cde2;
+  border-radius: 9px;
+  margin: 18px 0 24px;
+  padding: 13px;
+}
+.homework-upload input[type='file'] {
+  flex: 1;
+  min-width: 220px;
+}
+.homework-upload small {
+  color: #718196;
+  font-size: 0.75rem;
+  width: 100%;
+}
+.homework-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1.6fr);
+  gap: 24px;
+  align-items: start;
+}
+.homework-list {
+  display: grid;
+  gap: 10px;
+}
+.homework-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid #dbe3ed;
+  border-radius: 9px;
+  padding: 13px;
+  color: #376281;
+}
+.homework-item > div {
+  min-width: 0;
+  flex: 1;
+}
+.homework-item strong,
+.homework-item small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.homework-item strong {
+  color: #243d56;
+  font-size: 0.9rem;
+}
+.homework-item small {
+  color: #718196;
+  font-size: 0.75rem;
+  margin-top: 4px;
+}
+.homework-download {
+  border: 1px solid #b9cde2;
+  border-radius: 6px;
+  color: #25639a;
+  font-size: 0.82rem;
+  padding: 7px 11px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.homework-download:hover {
+  background: #eef5fc;
+}
+.homework-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.homework-preview {
+  min-width: 0;
+}
+.homework-preview h3 {
+  color: #3d5870;
+  font-size: 0.9rem;
+  margin: 0 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.homework-preview iframe {
+  border: 1px solid #dbe3ed;
+  border-radius: 8px;
+  display: block;
+  height: 620px;
+  width: 100%;
+}
 .section-heading {
   display: flex;
   justify-content: space-between;
@@ -887,6 +982,12 @@ td {
   }
   .section-heading {
     flex-wrap: wrap;
+  }
+  .homework-layout {
+    grid-template-columns: 1fr;
+  }
+  .homework-preview iframe {
+    height: 500px;
   }
   .workspace-footer {
     flex-direction: column;
