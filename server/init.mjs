@@ -2,8 +2,12 @@ import { existsSync, copyFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { get, run, passwordHash } from './db.mjs';
 if (!existsSync('.env')) {
-  copyFileSync('.env.example', '.env');
-  chmodSync('.env', 0o600);
+  if (existsSync('.env.example')) {
+    copyFileSync('.env.example', '.env');
+    chmodSync('.env', 0o600);
+  } else {
+    console.log('未找到 .env，也未找到 .env.example：本次使用进程环境变量与默认值。');
+  }
 }
 if (get("SELECT id FROM users WHERE role='teacher'")) {
   console.log('已存在教师账号，保留现有账号。');

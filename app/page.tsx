@@ -70,6 +70,22 @@ type ModelConfig = {
   model: string;
   is_default: number;
 };
+type RunResult = {
+  ok: boolean;
+  stage: string;
+  exit: number;
+  stdout: string;
+  stderr: string;
+  hints?: string[];
+};
+type Submission = {
+  id: number;
+  user_id: string;
+  name: string;
+  title: string;
+  code: string;
+  created: number;
+};
 type Records = {
   students: {
     id: string;
@@ -78,8 +94,23 @@ type Records = {
     attempts: number;
     correct: number;
     mistakes: number;
+    submissions: number;
+    runs: number;
+    run_errors: number;
   }[];
   topics: { topic: string; count: number }[];
+  runTopics: { topic: string; count: number }[];
+  runLogs: {
+    id: number;
+    user_id: string;
+    stage: string;
+    ok: number;
+    hints: string;
+    topics: string;
+    stdin: string;
+    code: string;
+    created: number;
+  }[];
   attempts: unknown[];
 };
 async function api<T>(
@@ -100,6 +131,11 @@ async function api<T>(
     throw Error(value.error || '请求失败，请重试。');
   }
   return value;
+}
+function formatTime(ms: number) {
+  const d = new Date(ms),
+    p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function Choice({
   label,
@@ -170,14 +206,22 @@ export default function Home() {
     [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState(''),
     [sending, setSending] = useState(false),
-    [loadingConversation, setLoadingConversation] = useState(false);
+    [loadingConversation, setLoadingConversation] = useState(false),
+    [queuePos, setQueuePos] = useState(0);
   const [mistakes, setMistakes] = useState<Mistake[]>([]),
     [progress, setProgress] = useState<Progress[]>([]),
     [records, setRecords] = useState<Records | null>(null),
     [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]),
     [homework, setHomework] = useState<HomeworkFile[]>([]),
-    [homeworkPreview, setHomeworkPreview] =
-      useState<HomeworkFile | null>(null);
+    [homeworkPreview, setHomeworkPreview] = useState<HomeworkFile | null>(null);
+  const [submissions, setSubmissions] = useState<Submission[]>([]),
+    [codeText, setCodeText] = useState(''),
+    [codeTitle, setCodeTitle] = useState(''),
+    [codeFilter, setCodeFilter] = useState(''),
+    [openCode, setOpenCode] = useState(0),
+    [runInput, setRunInput] = useState(''),
+    [runResult, setRunResult] = useState<RunResult | null>(null),
+    [codeLock, setCodeLock] = useState(0);
   const [question, setQuestion] = useState<Question | null>(null),
     [answer, setAnswer] = useState(''),
     [result, setResult] = useState<Result | null>(null),
@@ -212,6 +256,52 @@ export default function Home() {
         : files.find((file) => file.type === 'pdf') || null,
     );
   }
+  async function loadSubmissions() {
+    setSubmissions(await api<Submission[]>('/submissions'));
+  }
+  async function submitCode() {
+    lockCodeButtons();
+    const item = await api<Submission>('/submissions', 'POST', {
+      code: codeText,
+      title: codeTitle,
+    });
+    setSubmissions([item, ...submissions].slice(0, 200));
+    setCodeTitle('');
+    setOpenCode(item.id);
+    setNotice(
+      `提交成功：${formatTime(item.created)} · 学号 ${item.user_id} · 姓名 ${item.name}。按钮停用 15 秒，避免重复提交。`,
+    );
+  }
+  async function runCode() {
+    lockCodeButtons();
+    setRunResult(null);
+    setNotice('已发送，正在编译运行……按钮停用 15 秒，请耐心等待结果。');
+    const r = await api<RunResult>('/run', 'POST', {
+      code: codeText,
+      stdin: runInput,
+    });
+    setRunResult(r);
+    setNotice(
+      r.ok
+        ? r.hints?.length
+          ? '编译运行完成，但编译器有提醒，见下方。'
+          : '编译运行完成，结果见下方输出。'
+        : r.stage === '编译'
+          ? '编译没有通过，中文提示见下方。'
+          : '程序没有正常结束，中文提示见下方。',
+    );
+  }
+  function readCodeFile(file?: File | null) {
+    if (!file) return;
+    if (file.size > 100 * 1024) {
+      setError('代码文件请控制在 100 KB 以内。');
+      return;
+    }
+    void file
+      .text()
+      .then((text) => setCodeText(text))
+      .catch(() => setError('读取代码文件失败，请直接粘贴代码。'));
+  }
   function clearUser() {
     abort.current?.abort();
     requestVersion.current++;
@@ -226,10 +316,34 @@ export default function Home() {
     setResult(null);
     setStatus(null);
     setHomework([]);
+    setSubmissions([]);
+    setCodeText('');
+    setCodeTitle('');
     setHomeworkPreview(null);
     setInput('');
     setTab('chat');
   }
+  const lockTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  function lockCodeButtons() {
+    setCodeLock(15);
+    if (lockTimer.current) clearInterval(lockTimer.current);
+    lockTimer.current = setInterval(() => {
+      setCodeLock((n) => {
+        if (n <= 1) {
+          if (lockTimer.current) clearInterval(lockTimer.current);
+          lockTimer.current = null;
+          return 0;
+        }
+        return n - 1;
+      });
+    }, 1000);
+  }
+  useEffect(
+    () => () => {
+      if (lockTimer.current) clearInterval(lockTimer.current);
+    },
+    [],
+  );
   useEffect(() => {
     api<User>('/me')
       .then(setUser)
@@ -381,6 +495,12 @@ export default function Home() {
           const event = JSON.parse(line);
           if (event.type === 'error') throw Error(event.message);
           if (event.type === 'done') completed = true;
+          if (event.type === 'queue') {
+            setQueuePos(event.position);
+            setNotice(
+              `模型忙，你在排队中（前面还有 ${event.position - 1} 位同学）。`,
+            );
+          }
           if (event.type === 'delta') {
             text += event.text;
             setMessages([
@@ -404,6 +524,7 @@ export default function Home() {
       setMessages(prior);
     } finally {
       setSending(false);
+      setQueuePos(0);
       streaming.current = false;
       abort.current = null;
     }
@@ -564,6 +685,7 @@ export default function Home() {
                   setRecords(await api<Records>('/teacher/records')),
                 );
               if (v === 'homework') act(loadHomework);
+              if (v === 'code') act(loadSubmissions);
             }
           }}
         >
@@ -576,6 +698,9 @@ export default function Home() {
             </TabsTrigger>
             <TabsTrigger value="homework" disabled={sending}>
               教师作业
+            </TabsTrigger>
+            <TabsTrigger value="code" disabled={sending}>
+              提交代码
             </TabsTrigger>
             <TabsTrigger value="mistakes" disabled={sending}>
               我的错题
@@ -700,10 +825,19 @@ export default function Home() {
                           {m.role === 'assistant' &&
                           sending &&
                           i === messages.length - 1
-                            ? ' · 正在思考 / 生成'
+                            ? queuePos
+                              ? ` · 排队中，前面还有 ${queuePos} 人`
+                              : ' · 正在思考 / 生成'
                             : ''}
                         </div>
-                        <MessageText text={m.content || '等待本地模型回复…'} />
+                        <MessageText
+                          text={
+                            m.content ||
+                            (queuePos
+                              ? `你在排队中，前面还有 ${queuePos} 位同学，轮到你会自动开始。`
+                              : '等待本地模型回复…')
+                          }
+                        />
                         {m.role === 'assistant' && !sending && (
                           <Button
                             variant="ghost"
@@ -810,7 +944,10 @@ export default function Home() {
                   <Button type="submit" disabled={pending}>
                     上传作业
                   </Button>
-                  <small>支持 PDF、DOC、DOCX，单个文件最大 25 MB；同名文件会替换旧文件。</small>
+                  <small>
+                    支持 PDF、DOC、DOCX，单个文件最大 25
+                    MB；同名文件会替换旧文件。
+                  </small>
                 </form>
               )}
               {!homework.length ? (
@@ -848,6 +985,28 @@ export default function Home() {
                           >
                             下载
                           </a>
+                          {user.role === 'teacher' && (
+                            <Button
+                              variant="ghost"
+                              disabled={pending}
+                              onClick={() =>
+                                window.confirm(
+                                  `确定删除「${file.name}」？学生将无法再查看此作业。`,
+                                ) &&
+                                act(async () => {
+                                  await api('/teacher/homework', 'DELETE', {
+                                    name: file.name,
+                                  });
+                                  if (homeworkPreview?.name === file.name)
+                                    setHomeworkPreview(null);
+                                  await loadHomework();
+                                  setNotice('作业已删除。');
+                                })
+                              }
+                            >
+                              删除
+                            </Button>
+                          )}
                         </span>
                       </article>
                     ))}
@@ -861,6 +1020,201 @@ export default function Home() {
                       />
                     </div>
                   )}
+                </div>
+              )}
+            </section>
+          </TabsContent>
+          <TabsContent value="code">
+            <section className="content-panel code-panel">
+              <div className="section-heading">
+                <div>
+                  <h2>提交 C 语言代码</h2>
+                  <p>
+                    每次提交都会新增一条记录，系统自动记下日期、学号、姓名和代码；教师可以查看全部提交。
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => act(loadSubmissions)}
+                >
+                  刷新记录
+                </Button>
+              </div>
+              <form
+                className="code-submit"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void act(submitCode);
+                }}
+              >
+                <Input
+                  value={codeTitle}
+                  onChange={(e) => setCodeTitle(e.target.value)}
+                  maxLength={80}
+                  placeholder="请输入题目（多人合作请输入姓名）"
+                />
+                <Textarea
+                  className="code-editor"
+                  value={codeText}
+                  onChange={(e) => setCodeText(e.target.value)}
+                  spellCheck={false}
+                  rows={14}
+                  placeholder={
+                    '#include <stdio.h>\n\nint main(void) {\n    int sum = 0;\n    for (int i = 1; i <= 100; i++) sum += i;\n    printf("%d\\n", sum);\n    return 0;\n}'
+                  }
+                />
+                <div className="code-submit-actions">
+                  <Input
+                    type="file"
+                    accept=".c,.txt,text/plain,c/text/plain"
+                    onChange={(e) => readCodeFile(e.target.files?.[0])}
+                  />
+                  <Button
+                    type="submit"
+                    disabled={pending || !codeText.trim() || codeLock > 0}
+                  >
+                    {codeLock > 0 ? `提交代码（${codeLock} 秒）` : '提交代码'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={pending || !codeText.trim() || codeLock > 0}
+                    onClick={() => void act(runCode)}
+                  >
+                    {codeLock > 0
+                      ? `在线编译运行（${codeLock} 秒）`
+                      : '在线编译运行'}
+                  </Button>
+                  <small>
+                    可粘贴代码或选 .c / .txt 文件；单条最多 20000
+                    字，同名不会覆盖，每次提交都是新记录。“在线编译运行”只检查不入库，运行限时
+                    3 秒。
+                  </small>
+                </div>
+                <div className="run-input">
+                  <span>
+                    运行输入（可选）：程序里 scanf
+                    读什么，这里就填什么；多个数按程序要求的格式，如 3,2,9
+                  </span>
+                  <Textarea
+                    id="run-stdin"
+                    rows={2}
+                    spellCheck={false}
+                    value={runInput}
+                    onChange={(e) => setRunInput(e.target.value)}
+                    placeholder="例如：3,2,9（程序没有 scanf 就留空）"
+                  />
+                </div>
+              </form>
+              {runResult && (
+                <div className={`run-result ${runResult.ok ? 'ok' : 'fail'}`}>
+                  <h3>
+                    {runResult.stage === '编译'
+                      ? '编译没有通过'
+                      : runResult.ok
+                        ? '编译运行完成'
+                        : `运行未正常结束（退出码 ${runResult.exit ?? '—'}）`}
+                  </h3>
+                  {!!runResult.hints?.length && (
+                    <ul className="run-hints">
+                      {runResult.hints.map((h, i) => (
+                        <li key={i}>{h}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {runResult.stdout && <pre>{runResult.stdout}</pre>}
+                  {runResult.stderr && (
+                    <>
+                      <p className="run-raw-title">
+                        编译器/程序原始输出（英文）：
+                      </p>
+                      <pre className="run-error">{runResult.stderr}</pre>
+                    </>
+                  )}
+                  {!runResult.stdout && !runResult.stderr && (
+                    <p>程序没有产生任何输出。</p>
+                  )}
+                </div>
+              )}
+              {user.role === 'teacher' && (
+                <div className="submission-filter">
+                  <Input
+                    value={codeFilter}
+                    onChange={(e) => setCodeFilter(e.target.value)}
+                    placeholder="按学号、姓名或题目筛选"
+                  />
+                  <small>共 {submissions.length} 条提交（最新 500 条）</small>
+                </div>
+              )}
+              {!submissions.length ? (
+                <p className="empty-state">
+                  还没有提交记录。提交后会在这里显示日期、学号、姓名和代码。
+                </p>
+              ) : (
+                <div className="submission-list">
+                  {submissions
+                    .filter(
+                      (s) =>
+                        !codeFilter ||
+                        (s.user_id + s.name + s.title)
+                          .toLowerCase()
+                          .includes(codeFilter.toLowerCase()),
+                    )
+                    .map((s) => (
+                      <article className="submission-item" key={s.id}>
+                        <div className="submission-meta">
+                          <strong>{formatTime(s.created)}</strong>
+                          <span>学号 {s.user_id}</span>
+                          <span>{s.name}</span>
+                          {s.title && <em>{s.title}</em>}
+                          <span className="submission-actions">
+                            <Button
+                              variant="outline"
+                              onClick={() =>
+                                setOpenCode(openCode === s.id ? 0 : s.id)
+                              }
+                            >
+                              {openCode === s.id ? '收起代码' : '查看代码'}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              onClick={() =>
+                                void navigator.clipboard
+                                  .writeText(s.code)
+                                  .then(() => setNotice('代码已复制。'))
+                                  .catch(() =>
+                                    setError('复制失败，请手动选中代码。'),
+                                  )
+                              }
+                            >
+                              复制
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              disabled={pending}
+                              onClick={() =>
+                                window.confirm(
+                                  `确定删除 ${s.name}（${s.user_id}）在 ${formatTime(s.created)} 的提交？`,
+                                ) &&
+                                act(async () => {
+                                  await api(`/submissions/${s.id}`, 'DELETE');
+                                  setSubmissions(
+                                    submissions.filter((x) => x.id !== s.id),
+                                  );
+                                  setNotice('提交记录已删除。');
+                                })
+                              }
+                            >
+                              删除
+                            </Button>
+                          </span>
+                        </div>
+                        {openCode === s.id && (
+                          <pre className="code-block">{s.code}</pre>
+                        )}
+                      </article>
+                    ))}
                 </div>
               )}
             </section>
@@ -1065,6 +1419,9 @@ export default function Home() {
                           '练习题次',
                           '答对题次',
                           '待复习错题',
+                          '提交代码',
+                          '在线运行',
+                          '运行出错',
                         ].map((t) => (
                           <TableHead key={t}>{t}</TableHead>
                         ))}
@@ -1079,6 +1436,9 @@ export default function Home() {
                           <TableCell>{s.attempts}</TableCell>
                           <TableCell>{s.correct}</TableCell>
                           <TableCell>{s.mistakes}</TableCell>
+                          <TableCell>{s.submissions}</TableCell>
+                          <TableCell>{s.runs}</TableCell>
+                          <TableCell>{s.run_errors}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -1098,6 +1458,53 @@ export default function Home() {
                     ))
                   ) : (
                     <p className="muted">暂无错题记录。</p>
+                  )}
+                  <h3 className="subheading">
+                    在线编译运行出错分布（按知识点，便于针对性出题）
+                  </h3>
+                  {records.runTopics.length ? (
+                    records.runTopics.map((t) => (
+                      <p key={t.topic}>
+                        {t.topic}：{t.count} 次
+                      </p>
+                    ))
+                  ) : (
+                    <p className="muted">
+                      暂无在线运行错误。学生使用“在线编译运行”后，这里会按知识点统计。
+                    </p>
+                  )}
+                  <h3 className="subheading">最近在线运行错误明细</h3>
+                  {records.runLogs.some((r) => !r.ok || r.hints) ? (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          {['时间', '学号', '阶段', '知识点', '提示'].map(
+                            (t) => (
+                              <TableHead key={t}>{t}</TableHead>
+                            ),
+                          )}
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {records.runLogs
+                          .filter((r) => !r.ok || r.hints)
+                          .slice(0, 20)
+                          .map((r) => (
+                            <TableRow key={r.id}>
+                              <TableCell>{formatTime(r.created)}</TableCell>
+                              <TableCell>{r.user_id}</TableCell>
+                              <TableCell>{r.stage}</TableCell>
+                              <TableCell>{r.topics || '—'}</TableCell>
+                              <TableCell>
+                                {r.hints.split('\n')[0] ||
+                                  `${r.stage}失败（无提示）`}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                      </TableBody>
+                    </Table>
+                  ) : (
+                    <p className="muted">最近没有在线运行错误。</p>
                   )}
                   <Button
                     variant="outline"
@@ -1124,33 +1531,108 @@ export default function Home() {
             {user.role === 'teacher' && (
               <section className="content-panel">
                 <h2>模型 API 配置</h2>
-                <p className="muted">可保存多个 OpenAI 兼容 API，设为默认后新对话将使用该配置。</p>
-                <form className="password-form" onSubmit={(e) => {
-                  e.preventDefault();
-                  const f = new FormData(e.currentTarget);
-                  act(async () => {
-                    await api('/teacher/models', 'POST', {
-                      name: f.get('model-name'), baseUrl: f.get('base-url'), apiKey: f.get('api-key'), model: f.get('model-id'), isDefault: f.get('default') === 'on',
+                <p className="muted">
+                  可保存多个 OpenAI 兼容 API，设为默认后新对话将使用该配置。
+                </p>
+                <form
+                  className="password-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const f = new FormData(e.currentTarget);
+                    act(async () => {
+                      await api('/teacher/models', 'POST', {
+                        name: f.get('model-name'),
+                        baseUrl: f.get('base-url'),
+                        apiKey: f.get('api-key'),
+                        model: f.get('model-id'),
+                        isDefault: f.get('default') === 'on',
+                      });
+                      (e.target as HTMLFormElement).reset();
+                      await loadModelConfigs();
+                      await checkModel();
+                      setNotice('模型 API 配置已保存。');
                     });
-                    (e.target as HTMLFormElement).reset();
-                    await loadModelConfigs();
-                    await checkModel();
-                    setNotice('模型 API 配置已保存。');
-                  });
-                }}>
-                  <label>配置名称<Input name="model-name" required placeholder="例如：本机 oMLX" /></label>
-                  <label>API 地址<Input name="base-url" required placeholder="http://127.0.0.1:11434/v1" /></label>
-                  <label>API Key<Input name="api-key" type="password" autoComplete="off" placeholder="可留空" /></label>
-                  <label>模型 ID<Input name="model-id" required placeholder="从模型列表复制精确 ID" /></label>
-                  <label><input name="default" type="checkbox" /> 保存为默认配置</label>
-                  <Button type="submit" disabled={pending}>保存模型配置</Button>
+                  }}
+                >
+                  <label>
+                    配置名称
+                    <Input
+                      name="model-name"
+                      required
+                      placeholder="例如：本机 oMLX"
+                    />
+                  </label>
+                  <label>
+                    API 地址
+                    <Input
+                      name="base-url"
+                      required
+                      placeholder="http://127.0.0.1:11434/v1"
+                    />
+                  </label>
+                  <label>
+                    API Key
+                    <Input
+                      name="api-key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="可留空"
+                    />
+                  </label>
+                  <label>
+                    模型 ID
+                    <Input
+                      name="model-id"
+                      required
+                      placeholder="从模型列表复制精确 ID"
+                    />
+                  </label>
+                  <label>
+                    <input name="default" type="checkbox" /> 保存为默认配置
+                  </label>
+                  <Button type="submit" disabled={pending}>
+                    保存模型配置
+                  </Button>
                 </form>
                 {modelConfigs.map((m) => (
                   <div className="section-heading" key={m.id}>
-                    <span><strong>{m.name}</strong> · {m.model}<small>{m.base_url}</small></span>
                     <span>
-                      {m.is_default ? '当前默认' : <Button variant="outline" disabled={pending} onClick={() => act(async () => { await api('/teacher/models/' + m.id, 'PATCH', { isDefault: true }); await loadModelConfigs(); await checkModel(); })}>设为默认</Button>}
-                      <Button variant="ghost" disabled={pending} onClick={() => act(async () => { await api('/teacher/models/' + m.id, 'DELETE'); await loadModelConfigs(); await checkModel(); })}>删除</Button>
+                      <strong>{m.name}</strong> · {m.model}
+                      <small>{m.base_url}</small>
+                    </span>
+                    <span>
+                      {m.is_default ? (
+                        '当前默认'
+                      ) : (
+                        <Button
+                          variant="outline"
+                          disabled={pending}
+                          onClick={() =>
+                            act(async () => {
+                              await api('/teacher/models/' + m.id, 'PATCH', {
+                                isDefault: true,
+                              });
+                              await loadModelConfigs();
+                              await checkModel();
+                            })
+                          }
+                        >
+                          设为默认
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        disabled={pending}
+                        onClick={() =>
+                          act(async () => {
+                            await api('/teacher/models/' + m.id, 'DELETE');
+                            await loadModelConfigs();
+                            await checkModel();
+                          })
+                        }
+                      >
+                        删除
+                      </Button>
                     </span>
                   </div>
                 ))}

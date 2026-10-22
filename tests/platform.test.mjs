@@ -14,10 +14,10 @@ let backend,
   cookieA,
   cookieB,
   teacher,
-  seen = [],
   slow = false,
   broken = false,
   upstreamError = false;
+const seen = [];
 const password = 'Test-Password-123!';
 async function call(path, method = 'GET', data, cookie, extra = {}) {
   const r = await fetch(base + path, {
@@ -390,14 +390,23 @@ test('密码修改撤销所有会话、退出生效', async () => {
   assert.equal((await call('/api/logout', 'POST', {}, cookieA)).status, 200);
   assert.equal((await call('/api/me', 'GET', undefined, cookieA)).status, 401);
 });
-test('登录限流和静态入口', async () => {
+test('登录限流按学号、不限 IP，静态入口可用', async () => {
   let r;
-  for (let i = 0; i < 11; i++)
+  for (let i = 0; i < 3; i++)
     r = await call('/api/login', 'POST', {
       id: 'missing',
       password: 'incorrect',
     });
+  assert.equal(r.status, 401);
+  r = await call('/api/login', 'POST', {
+    id: 'missing',
+    password: 'incorrect',
+  });
   assert.equal(r.status, 429);
+  assert.match((await r.json()).error, /1 分钟后再试/);
+  // 机房里所有学生机共用一个出口 IP：同一 IP 上的其他账号不应被拦。
+  r = await call('/api/login', 'POST', { id: 'teacher', password });
+  assert.equal(r.status, 200);
   const page = await fetch(base + '/');
   assert.equal(page.status, 200);
   assert.match(await page.text(), /C 语言学习室/);

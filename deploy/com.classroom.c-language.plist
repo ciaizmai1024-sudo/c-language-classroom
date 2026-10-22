@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.classroom.c-language</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/zsh</string>
+		<string>/Users/wubin/c-language-classroom-pi/deploy/start.sh</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/wubin/c-language-classroom-pi</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>NODE_EXTRA_CA_CERTS</key>
+		<string>/opt/homebrew/etc/ca-certificates/cert.pem</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/Users/wubin/Library/Logs/c-language-classroom.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/wubin/Library/Logs/c-language-classroom.log</string>
+</dict>
+</plist>
