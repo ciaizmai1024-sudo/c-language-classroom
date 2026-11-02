@@ -30,7 +30,11 @@ const COMPILE_TIMEOUT_MS = Number(process.env.COMPILE_TIMEOUT_MS || 8000);
 const RUN_TIMEOUT_MS = Number(process.env.RUN_TIMEOUT_MS || 3000);
 const WAIT_MS = Number(process.env.ARENA_WAIT_MS || 20000);
 const PAIR_WINDOW_MS = 5 * 60000;
-const FINALIZE_AFTER_MS = 30 * 60000;
+// 一局排位赛的时限（从拿到题起算，默认 10 分钟，可用 ARENA_MATCH_MS 调）；
+// 到时未收尾的自动按已提交的判定结算，前端按这个时间显倒计时。
+const FINALIZE_AFTER_MS = Number(
+  process.env.ARENA_MATCH_MS || 10 * 60000,
+);
 
 function bad(status, message) {
   return Object.assign(Error(message), { status });
@@ -518,17 +522,24 @@ function payload(m, user) {
   const other = m.user_a === user.id ? m.user_b : m.user_a;
   const theirs = other
     ? get(
-        'SELECT passed, total, code FROM arena_answers WHERE match_id=? AND user_id=?',
+        'SELECT passed, total, code, created FROM arena_answers WHERE match_id=? AND user_id=?',
         m.id,
         other,
       )
     : null;
+  const used = (r) =>
+    r ? Math.max(1, Math.round((r.created - m.created) / 1000)) : null;
   const done = m.status === 'over';
   return {
     id: m.id,
     status: m.status,
     ai: !!m.ai,
     waited: m.status === 'wait' ? Date.now() - m.created : 0,
+    aiLeft:
+      m.status === 'wait'
+        ? Math.max(0, Math.ceil((WAIT_MS - (Date.now() - m.created)) / 1000))
+        : null,
+    deadline: m.created + FINALIZE_AFTER_MS,
     question: viewOf(q),
     opponent: { name: opponentName(m, user.id), ai: !!m.ai },
     result: done
@@ -537,6 +548,8 @@ function payload(m, user) {
           win: m.winner === user.id,
           text: m.result,
           star: summary(user),
+          myUsed: used(mine),
+          opponentUsed: theirs ? used(theirs) : m.ai ? null : null,
           opponentAnswer: theirs?.code || (m.ai ? q.answer : ''),
           opponentPassed: theirs ? `${theirs.passed}/${theirs.total}` : m.ai ? 'AI 全部通过' : '',
         }
@@ -545,10 +558,11 @@ function payload(m, user) {
             finished: false,
             pending: true,
             text: '你的代码已判定，等待对手提交后公布结果。',
+            myUsed: used(mine),
           }
         : null,
     myAnswer: mine
-      ? { passed: mine.passed, total: mine.total, code: mine.code }
+      ? { passed: mine.passed, total: mine.total, code: mine.code, used: used(mine) }
       : null,
   };
 }
@@ -621,7 +635,12 @@ function finalizeTimeout(m) {
   );
   if (answers.length === 1) {
     const a = answers[0];
-    decide(m, a.user_id, a.passed > 0 ? a.user_id : '', '超过 30 分钟对手未提交');
+    decide(
+      m,
+      a.user_id,
+      a.passed > 0 ? a.user_id : '',
+      `到时间（${Math.round(FINALIZE_AFTER_MS / 60000)} 分钟）对手未提交，先完成并过题的一方获胜。`,
+    );
   } else if (answers.length === 0) {
     run("UPDATE arena_matches SET status='over', ended=?, result=? WHERE id=?", Date.now(), '双方未提交代码，本场不计。', m.id);
   }
@@ -684,12 +703,19 @@ export async function answer(user, data) {
   let doneNow = null;
   if (m.ai) {
     const win = judged.passed === judged.total;
-    decide(m, win ? user.id : '', win ? '代码全部测试通过，战胜 AI 对手 +1 星。' : '未通过全部测试，本局判负（不扣星）。');
+    const aiSec = Math.max(1, Math.round((Date.now() - m.created) / 1000));
+    decide(
+      m,
+      win ? user.id : '',
+      win
+        ? `代码全部测试通过（用时 ${aiSec} 秒），战胜 AI 对手 +1 星。`
+        : '未通过全部测试，本局判负（不扣星）。',
+    );
     doneNow = get('SELECT * FROM arena_matches WHERE id=?', m.id);
   } else {
     const other = m.user_a === user.id ? m.user_b : m.user_a;
     const theirs = get(
-      'SELECT passed, total FROM arena_answers WHERE match_id=? AND user_id=?',
+      'SELECT passed, total, created FROM arena_answers WHERE match_id=? AND user_id=?',
       m.id,
       other,
     );
@@ -697,8 +723,18 @@ export async function answer(user, data) {
       let winnerId = '';
       let note = '';
       let noContest = false;
+      const mineTs = get(
+        'SELECT created FROM arena_answers WHERE match_id=? AND user_id=?',
+        m.id,
+        user.id,
+      ).created;
+      const otherTs = theirs.created;
       const rateSelf = judged.passed / Math.max(1, judged.total),
         rateOther = theirs.passed / Math.max(1, theirs.total);
+      const sec = (created) =>
+        Math.max(1, Math.round((created - m.created) / 1000));
+      const mySec = sec(mineTs);
+      const otherSec = sec(otherTs);
       if (rateOther > rateSelf) {
         winnerId = other;
         note = '对手通过的测试比例更高。';
@@ -708,19 +744,12 @@ export async function answer(user, data) {
       } else if (judged.passed === 0) {
         note = '双方都没有通过测试，本局不计胜负（也不计失败）。';
         noContest = true;
-      } else {
-        const mineTs = get(
-          'SELECT created FROM arena_answers WHERE match_id=? AND user_id=?',
-          m.id,
-          user.id,
-        ).created;
-        const otherTs = get(
-          'SELECT created FROM arena_answers WHERE match_id=? AND user_id=?',
-          m.id,
-          other,
-        ).created;
+      } else if (rateSelf === 1) {
         winnerId = mineTs <= otherTs ? user.id : other;
-        note = '测试比例相同，先通过者获胜。';
+        note = `两人都实现了全部功能，比较用时：你 ${mySec} 秒、对手 ${otherSec} 秒，用时短的获胜。`;
+      } else {
+        winnerId = mineTs <= otherTs ? user.id : other;
+        note = `通过比例相同（都过了同样的用例），比较用时：你 ${mySec} 秒、对手 ${otherSec} 秒，用时短的获胜。`;
       }
       decide(m, winnerId, note, !noContest);
       doneNow = get('SELECT * FROM arena_matches WHERE id=?', m.id);

@@ -45,3 +45,4 @@ dist-local/
 *.sqlite*
 mitm_mcp_traffic.db
 roster.tsv
+tsconfig.tsbuildinfo

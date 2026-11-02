@@ -559,6 +559,8 @@ test('排位赛：人机 AI 降级题库、判题通过加星、真人匹配比�
   const [joinStatus, first] = await data('/api/arena/join', 'POST', {}, cookieA);
   assert.equal(joinStatus, 200);
   assert.equal(first.match.status, 'wait');
+  assert.ok(first.match.aiLeft !== null && first.match.aiLeft >= 0);
+  assert.ok(first.match.deadline > Date.now());
   assert.ok(first.match.question.description);
   assert.ok(first.rank.tier, '段位信息缺失');
   // 同一时刻只有他一人排队 → 超时后自动变成同段位 AI 对手
@@ -654,6 +656,35 @@ test('排位赛：人机 AI 降级题库、判题通过加星、真人匹配比�
     cookieA,
   );
   assert.equal(aRight.match.result.win, true);
+  assert.ok(typeof aRight.match.result.myUsed === 'number');
+  assert.ok(typeof aRight.match.result.opponentUsed === 'number');
+  // 再来一局：双方都交参考答案 → 比用时，B 先交卷所以 A 这局不胜
+  const [, bJoin2] = await data('/api/arena/join', 'POST', {}, cookieB);
+  const [, aJoin2] = await data('/api/arena/join', 'POST', {}, cookieA);
+  const [, arch2] = await data('/api/teacher/arena', 'GET', undefined, teacher);
+  const ans2 = arch2.questions.find(
+    (q) => q.id === aJoin2.match.question.id,
+  ).answer;
+  await data(
+    '/api/arena/answer',
+    'POST',
+    { matchId: aJoin2.match.id, code: ans2 },
+    cookieB,
+  );
+  await new Promise((r) => setTimeout(r, 30));
+  const [, aLate] = await data(
+    '/api/arena/answer',
+    'POST',
+    { matchId: aJoin2.match.id, code: ans2 },
+    cookieA,
+  );
+  assert.equal(aLate.match.result.win, false);
+  assert.match(aLate.match.result.text, /两人都实现了全部功能.*用时短的获胜/);
+  assert.ok(
+    (aLate.match.result.opponentUsed ?? 999) <=
+      (aLate.match.result.myUsed ?? 0),
+    '用时判定应认可先交卷的对手',
+  );
   // 排行榜：从高到低，A 至少两胜
   const [, board] = await data('/api/rank', 'GET', undefined, cookieA);
   assert.equal(board.class, '26计算机职教高考班');

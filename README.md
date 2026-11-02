@@ -407,17 +407,18 @@ workbench：id · user_id（教师）· role（user/assistant）· content · de
 
 ### 排位赛（仅学生，位于段位排名之后）
 
-- **匹配**：点击“参加排位赛”入池；同班 5 分钟内有人在等时，配星位最接近的两人同一道题；没人时约 20 秒（环境变量 `ARENA_WAIT_MS`，默认 20000）自动生成同段位 AI 对手。匹配中可“取消匹配”退池；同一时间只能有一场进行中的对局。
+- **匹配**：点击“参加排位赛”入池；同班 5 分钟内有人在等时，配星位最接近的两人同一道题；没人时约 20 秒（环境变量 `ARENA_WAIT_MS`，默认 20000）自动生成同段位 AI 对手（匹配中页面显示“预计再等 N 秒”倒计时）。匹配中可“取消匹配”退池；同一时间只能有一场进行中的对局。
+- **限时与锁页**：一局限时 10 分钟（环境变量 `ARENA_MATCH_MS`，默认 600000），页面显示分秒倒计时，到时未收尾的按已提交代码自动结算（只有一人交过且过题的判胜）；对局进行中，学习对话、分层练习等其他页面对该学生禁用（标签置灰、强制停在排位赛页），刷新页面也会重新锁定，结算后自动恢复。
 - **出题**：优先 AI 生成编程题（从键盘输入、printf 输出）；生成的题必须“参考答案能通过服务端真实编译和全部测试”才采用，否则退回内置编程题库（当前 10 道，覆盖入门到综合）。出题范围限定在“AI工作台”勾选的已学知识点；未勾选时默认到考纲前 4 个（数据表示与处理、运算与表达式、赋值语句与赋值表达式、数据输入输出）。
 - **判题**：与在线编译运行同一工具链（`cc -std=c11`），逐测试用例运行；输出忽略行尾空白比较，数字按 1e-4 容差判对。每题 2–3 个用例。
-- **胜负**：对 AI——代码通过全部用例即胜；真人对局——通过比例高者胜，比例相同先提交者胜，双双未通过记作平局（不记胜负）。胜 +1 星，败不扣星；每人每场只能提交一次代码。
+- **胜负**：对 AI——代码通过全部用例即胜（结果里报告用时）；真人对局——通过比例高者胜；两人都实现全部功能（或通过比例相同）时比较用时（从拿到题到交卷的秒数），短的胜；双双未通过记作平局（不记胜负）。胜 +1 星，败不扣星；每人每场只能提交一次代码。
 - **存档**：每题（含参考答案与来源 ai/bank）、双方代码、判定结果全部入库；老师在“提交代码”页可见（标题“排位赛 · 题目名”），`GET /api/teacher/arena` 返回最近 100 题/对局/答案。AI 真实出题质量依赖本机模型服务，未启动时自动用题库（已实测）。
 
 ```text
 arena_ranks：user_id · stars（1–25）· wins · losses · updated
 arena_questions：class · course · topic · level · title · description · stdin_example · expected · tests（JSON）· answer（参考答案）· source（ai/bank）· created
 arena_matches：class · user_a · user_b · ai · question_id · status（wait/play/over）· winner · result · created · ended
-arena_answers：match_id · user_id · code · passed · total · created（每人每场唯一）
+arena_answers：match_id · user_id · code · passed · total · created（每人每场唯一；用时=created-对局 created）
 ```
 
 接口：`GET /api/rank`（所有角色，学生自动锁定本班）、`GET /api/arena/status`、`POST /api/arena/join|answer|leave`（仅学生）、`GET /api/teacher/arena`（仅教师）。

@@ -203,6 +203,8 @@ type ArenaMatch = {
   status: 'wait' | 'play' | 'over';
   ai: boolean;
   waited: number;
+  aiLeft: number | null;
+  deadline: number;
   question: {
     id: number;
     topic: string;
@@ -220,10 +222,17 @@ type ArenaMatch = {
     text: string;
     pending?: boolean;
     star?: ArenaSummary;
+    myUsed?: number | null;
+    opponentUsed?: number | null;
     opponentAnswer?: string;
     opponentPassed?: string;
   };
-  myAnswer?: { passed: number; total: number; code: string } | null;
+  myAnswer?: {
+    passed: number;
+    total: number;
+    code: string;
+    used?: number;
+  } | null;
   judge?: {
     passed: number;
     total: number;
@@ -436,7 +445,8 @@ export default function Home() {
       '#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n',
     ),
     [arenaBusy, setArenaBusy] = useState(false);
-  const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null);
+  const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null),
+    [clock, setClock] = useState(() => Date.now());
   // 避免前端写死的列表与服务器不一致（选了一个却被服务器拒绝）；
   // 没录入题目的知识点先从下拉里隐藏，免得选了抽不出题。
   const topicChoices = progress.length
@@ -459,6 +469,11 @@ export default function Home() {
     setConversations(c);
     setMistakes(m);
     setProgress(p);
+    // 刷新页面后也能知道有没有进行中的排位赛（有则锁定其他页面）。
+    if (user?.role === 'student')
+      void api<ArenaState>('/arena/status')
+        .then(setArena)
+        .catch(() => {});
   }
   async function checkModel() {
     setStatus(await api('/status'));
@@ -592,6 +607,33 @@ export default function Home() {
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, arena?.match?.id, arena?.match?.status]);
+  // 对局进行中每秒走一次表；倒计时走完自动向服务端要结算结果。
+  useEffect(() => {
+    if (!arena?.match || arena.match.status === 'over') return;
+    const timer = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [arena?.match?.id, arena?.match?.status]);
+  useEffect(() => {
+    const m = arena?.match;
+    if (tab !== 'arena' || !m || m.status !== 'play' || clock < m.deadline)
+      return;
+    const timer = setTimeout(() => {
+      void loadArena().catch(() => {});
+    }, 1500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, arena?.match?.id, arena?.match?.status, arena?.match?.deadline, clock]);
+  const matchLeft = arena?.match
+    ? Math.max(0, Math.ceil((arena.match.deadline - clock) / 1000))
+    : 0;
+  // 对局没打完，学习对话/练习/作业等其他页面全部禁用，并强制停在排位赛页。
+  const lockTabs =
+    user?.role === 'student' &&
+    !!arena?.match &&
+    arena.match.status !== 'over';
+  useEffect(() => {
+    if (lockTabs && tab !== 'arena') setTab('arena');
+  }, [lockTabs, tab]);
   async function submitCode() {
     lockCodeButtons();
     const item = await api<Submission>('/submissions', 'POST', {
@@ -1033,25 +1075,25 @@ export default function Home() {
           }}
         >
           <TabsList className="main-tabs">
-            <TabsTrigger value="chat" disabled={sending}>
+            <TabsTrigger value="chat" disabled={sending || lockTabs}>
               学习对话
             </TabsTrigger>
-            <TabsTrigger value="practice" disabled={sending}>
+            <TabsTrigger value="practice" disabled={sending || lockTabs}>
               分层练习
             </TabsTrigger>
-            <TabsTrigger value="homework" disabled={sending}>
+            <TabsTrigger value="homework" disabled={sending || lockTabs}>
               教师作业
             </TabsTrigger>
-            <TabsTrigger value="code" disabled={sending}>
+            <TabsTrigger value="code" disabled={sending || lockTabs}>
               提交代码
             </TabsTrigger>
-            <TabsTrigger value="mistakes" disabled={sending}>
+            <TabsTrigger value="mistakes" disabled={sending || lockTabs}>
               我的错题
             </TabsTrigger>
-            <TabsTrigger value="progress" disabled={sending}>
+            <TabsTrigger value="progress" disabled={sending || lockTabs}>
               学习记录
             </TabsTrigger>
-            <TabsTrigger value="rank" disabled={sending}>
+            <TabsTrigger value="rank" disabled={sending || lockTabs}>
               段位排名
             </TabsTrigger>
             {user.role === 'student' && (
@@ -1069,7 +1111,7 @@ export default function Home() {
                 AI工作台
               </TabsTrigger>
             )}
-            <TabsTrigger value="settings" disabled={sending}>
+            <TabsTrigger value="settings" disabled={sending || lockTabs}>
               账号设置
             </TabsTrigger>
           </TabsList>
@@ -1874,7 +1916,8 @@ export default function Home() {
                 <p className="muted">
                   题目范围＝AI工作台里设置的“已学知识点”（未设置时默认到考纲前 4 个：数据表示与处理、运算与表达式、赋值语句与赋值表达式、数据输入输出）；同一时刻匹配的人超过
                   2 人时配实力最接近的两人，一人时约 20 秒后派同段位 AI 对手。代码通过全部测试用例，或比对手通过比例高，就获胜（+1
-                  星），没过只算输、不扣星。题目和你的代码都会保存（“提交代码”里显示为“排位赛 · 题目名”）。
+                  星），没过只算输、不扣星；两人都实现功能时比用时，用时短的胜。一局限时
+                  10 分钟，页面上有倒计时；对局进行中学习对话、练习等其他页面暂时禁用，结算后自动恢复。题目和你的代码都会保存（“提交代码”里显示为“排位赛 · 题目名”）。
                 </p>
                 {!arena?.match && (
                   <Button onClick={() => void act(joinArena)} disabled={arenaBusy || sending}>
@@ -1884,10 +1927,27 @@ export default function Home() {
                 {arena?.match?.status === 'wait' && (
                   <div className="notice banner">
                     正在匹配对手……已等 {Math.floor((arena.match.waited || 0) / 1000)}
-                    秒，约 20 秒内没人入池就自动派同段位 AI 对手
+                    秒，预计再等约 {arena.match.aiLeft ?? 20}
+                    秒没人入池就自动出现同段位 AI 对手
                     <Button variant="outline" disabled={arenaBusy} onClick={() => void act(leaveArena)}>
                       取消匹配
                     </Button>
+                  </div>
+                )}
+                {arena?.match?.status === 'play' && (
+                  <div
+                    className={
+                      matchLeft <= 60 ? 'arena-clock urgent' : 'arena-clock'
+                    }
+                  >
+                    答题倒计时{' '}
+                    <b>
+                      {Math.floor(matchLeft / 60)}:
+                      {String(matchLeft % 60).padStart(2, '0')}
+                    </b>
+                    <span className="muted">
+                      （限时 10 分钟；到时未提交的按已提交代码自动结算）
+                    </span>
                   </div>
                 )}
                 {arena?.match && arena.match.status !== 'wait' && (
@@ -1924,7 +1984,9 @@ export default function Home() {
                     )}
                     {arena.match.myAnswer && (
                       <p>
-                        你的提交已判定：{arena.match.myAnswer.passed}/{arena.match.myAnswer.total} 通过。
+                        你的提交已判定：{arena.match.myAnswer.passed}/
+                        {arena.match.myAnswer.total} 通过，用时{' '}
+                        {arena.match.myAnswer.used ?? '—'} 秒。
                       </p>
                     )}
                     {arena.match.result?.pending && (
@@ -1963,6 +2025,16 @@ export default function Home() {
                           </b>
                           {arena.match.result.text}
                         </p>
+                        {(arena.match.result.myUsed ?? null) !== null ||
+                        (arena.match.result.opponentUsed ?? null) !== null ? (
+                          <p className="muted">
+                            用时对比：你 {arena.match.result.myUsed ?? '未提交'}{' 秒'}
+                            ，对手{' '}
+                            {arena.match.result.opponentUsed ??
+                              (arena.match.ai ? '（AI 按全部通过计）' : '未提交')}{' 秒'}
+                            。两人都实现功能时，用时短的获胜。
+                          </p>
+                        ) : null}
                         {arena.match.result.star && (
                           <p>
                             当前实力：
