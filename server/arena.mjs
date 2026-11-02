@@ -653,10 +653,30 @@ function bankQuestion(learned) {
 }
 // 已学范围内有题库题就直接用（毫秒级）；只有范围外没题才去调模型出题。
 // 否则 60 人同时匹配会把本机模型队列堵死，join 一次要等 40 秒。
-function bankPicked(learned) {
+// 按段位加权的抽题：青铜多抽 1～2 星入门题，段位越高越偏向 3 星提高题。
+const LEVEL_WEIGHTS = [
+  //        1星 2星 3星+
+  [5, 3, 1], // 青铜
+  [3, 4, 2], // 白银
+  [2, 4, 4], // 铂金
+  [1, 3, 5], // 钻石
+  [1, 2, 5], // 王者
+];
+function weightedPick(items, tierIdx) {
+  const w =
+    LEVEL_WEIGHTS[Math.min(LEVEL_WEIGHTS.length - 1, Math.max(0, tierIdx))];
+  const pool = [];
+  for (const it of items) {
+    const lv = Math.min(3, Math.max(1, it.level || 3));
+    for (let k = 0; k < w[lv - 1]; k++) pool.push(it);
+  }
+  if (!pool.length) return items[Math.floor(Math.random() * items.length)];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+function bankPicked(learned, tierIdx = 0) {
   const pool = BANK.filter((t) => learned.includes(t.topic));
   if (!pool.length) return null;
-  const t = pool[Math.floor(Math.random() * pool.length)];
+  const t = weightedPick(pool, tierIdx);
   return {
     topic: t.topic,
     level: t.level,
@@ -899,7 +919,7 @@ export async function join(user, ctx) {
     );
     return payload(get("SELECT * FROM arena_matches WHERE id=?", m.id), user);
   }
-  const bank = bankPicked(learnedTopics(me.class, course));
+  const bank = bankPicked(learnedTopics(me.class, course), myRank.tier);
   const q = bank
     ? saveQuestion(me.class, course, bank)
     : await makeQuestion(me, me.class, course, ctx, myStars);
@@ -1103,17 +1123,21 @@ function promoQuestions(tier) {
   // 当前段位题库不够 3 题时，用更低段位（更基础）的题补齐。
   for (let t = tier - 1; t >= 0 && picked.length < 3; t--)
     picked = picked.concat(pool(t));
-  return picked
-    .sort(() => Math.random() - 0.5)
-    .slice(0, 3)
-    .map((t) => ({
-      topic: t.topic,
-      level: t.level,
-      title: t.title,
-      description: t.description,
-      tests: t.tests,
-      answer: t.answer,
-    }));
+  // 同样按段位加权：低段位晋级赛也能见到几道真写得出的入门题。
+  const picked3 = [];
+  for (let i = 0; i < 3 && picked.length; i++) {
+    const q = weightedPick(picked, tier);
+    picked3.push(q);
+    picked = picked.filter((x) => x !== q);
+  }
+  return picked3.map((t) => ({
+    topic: t.topic,
+    level: t.level,
+    title: t.title,
+    description: t.description,
+    tests: t.tests,
+    answer: t.answer,
+  }));
 }
 function promotionView(p) {
   if (!p) return null;
