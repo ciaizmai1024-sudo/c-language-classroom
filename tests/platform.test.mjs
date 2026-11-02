@@ -6,7 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { levelFor, questions } from '../server/questions.mjs';
+import {
+  levelFor,
+  questions,
+  topics,
+  answerAccepted,
+  normalizeAnswer,
+} from '../server/questions.mjs';
 const dir = mkdtempSync(join(tmpdir(), 'classroom-test-'));
 let backend,
   mock,
@@ -146,7 +152,42 @@ test('分层规则与知识点题库完整性', () => {
     1,
   );
   assert.equal(levelFor(Array.from({ length: 20 }, () => ({ correct: 1 }))), 3);
-  assert.equal(questions.length, 15);
+  assert.equal(questions.length, 44);
+  for (const t of topics) {
+    for (const level of [1, 2, 3]) {
+      const pool = questions.filter((q) => q.topic === t && q.level === level);
+      const min = t === '运算与表达式' ? 8 : 1;
+      assert.ok(pool.length >= min, `${String(t)} 层级 ${level} 题量不足`);
+      for (const q of pool) {
+        if (q.open) {
+          assert.ok(q.code, `${String(q.id)} 程序阅读题缺少代码`);
+          assert.ok(
+            answerAccepted(q, q.answer),
+            `${String(q.id)} 自己的标准答案被判错`,
+          );
+          for (const alt of q.alt)
+            assert.ok(
+              answerAccepted(q, alt),
+              `${String(q.id)} 等价写法 ${String(alt)} 被判错`,
+            );
+          assert.ok(
+            answerAccepted(q, q.answer.replace(/,/g, '，')),
+            `${String(q.id)} 全角逗号写法被判错`,
+          );
+          assert.ok(!answerAccepted(q, ' '), `${String(q.id)} 空答案被判对`);
+        } else {
+          assert.ok(
+            q.options.includes(q.answer),
+            `${String(q.id)} 答案不在选项里`,
+          );
+          assert.equal(new Set(q.options).size, q.options.length, String(q.id));
+        }
+      }
+    }
+  }
+  assert.ok(questions.filter((q) => q.open).length >= 4, '程序阅读题太少');
+  assert.equal(normalizeAnswer(' 1，0，3 '), '1,0,3');
+  assert.equal(normalizeAnswer('3.250000。'), '3.250000');
 });
 test('未登录拦截、错误密码、CSRF 与角色保护', async () => {
   assert.equal((await call('/api/conversations')).status, 401);
@@ -414,4 +455,83 @@ test('登录限流按学号、不限 IP，静态入口可用', async () => {
     page.headers.get('content-security-policy'),
     /frame-ancestors 'none'/,
   );
+});
+test('程序阅读填空题走真实接口：全角逗号等等价写法判对、空答案拒绝', async () => {
+  const practice = () =>
+    data(
+      '/api/practice?topic=' + encodeURIComponent('运算与表达式'),
+      'GET',
+      undefined,
+      teacher,
+    );
+  // 始终答对会升级，直到命中一道程序阅读题。
+  let hit = null;
+  for (let i = 0; i < 10 && !hit; i++) {
+    const [, q] = await practice();
+    const bank = questions.find((x) => x.id === q.id);
+    assert.ok(bank, '服务端发了一张不存在的题牌');
+    assert.equal(q.open, bank.open, `${String(q.id)} open 标记未随接口下发`);
+    if (bank.open) {
+      hit = { q, bank };
+      break;
+    }
+    await data(
+      '/api/practice',
+      'POST',
+      { ticket: q.ticket, answer: bank.answer },
+      teacher,
+    );
+  }
+  assert.ok(hit, '十次练习里没遇到程序阅读题，题库布局变了');
+  const [status, judged] = await data(
+    '/api/practice',
+    'POST',
+    { ticket: hit.q.ticket, answer: hit.bank.answer.replace(/,/g, '，') },
+    teacher,
+  );
+  assert.equal(status, 200);
+  assert.equal(
+    judged.correct,
+    true,
+    `${String(hit.bank.id)} 全角逗号写法应判对`,
+  );
+  // 再拿一道程序阅读题：空答案被拒（ticket 未消耗），错答正常计入并入错题本。
+  let second = null;
+  for (let i = 0; i < 10 && !second; i++) {
+    const [, q] = await practice();
+    const bank = questions.find((x) => x.id === q.id);
+    if (bank.open) {
+      second = { q, bank };
+      break;
+    }
+    await data(
+      '/api/practice',
+      'POST',
+      { ticket: q.ticket, answer: bank.answer },
+      teacher,
+    );
+  }
+  assert.ok(second, '没有第二道程序阅读题可测');
+  assert.equal(
+    (
+      await call(
+        '/api/practice',
+        'POST',
+        { ticket: second.q.ticket, answer: '  ' },
+        teacher,
+      )
+    ).status,
+    400,
+  );
+  const [, wrong] = await data(
+    '/api/practice',
+    'POST',
+    { ticket: second.q.ticket, answer: '9,9,9' },
+    teacher,
+  );
+  assert.equal(wrong.correct, false);
+  const [, notes] = await data('/api/mistakes', 'GET', undefined, teacher);
+  const note = notes.find((n) => n.note.includes(second.bank.text));
+  assert.ok(note, '程序阅读题错答没有进错题本');
+  assert.match(note.note, /参考答案/);
 });
