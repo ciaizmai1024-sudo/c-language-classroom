@@ -413,11 +413,11 @@ function chineseHints(text, extra = []) {
   return [...new Set(out)].slice(0, 6);
 }
 function hintTopic(tip) {
-  if (/控制体|switch|选择/.test(tip)) return '选择结构';
-  if (/循环|死循环|\bwhile\b|\bfor\b/.test(tip)) return '循环结构';
-  if (/数组|下标|越界/.test(tip)) return '数组';
-  if (/\bmain\b|递归|返回值|函数|参数/.test(tip)) return '函数';
-  return '输入输出与运算符';
+  if (/控制体|switch|选择/.test(tip)) return '选择结构和条件判断';
+  if (/循环|死循环|\bwhile\b|\bfor\b/.test(tip)) return 'while和do-while';
+  if (/数组|下标|越界/.test(tip)) return '一维数组';
+  if (/\bmain\b|递归|返回值|函数|参数/.test(tip)) return '函数定义';
+  return '数据表示与处理';
 }
 function logRun(user, stage, ok, hints, stdin, code, stderr) {
   run(
@@ -1371,9 +1371,13 @@ export const server = http.createServer(async (req, res) => {
           t,
         );
         const level = levelFor(attempts);
-        const pool = questions.filter(
+        let pool = questions.filter(
           (q) => q.topic === t && q.level === level,
         );
+        if (!pool.length)
+          pool = questions.filter((q) => q.topic === t);
+        if (!pool.length)
+          throw error(400, '这个知识点的练习还没录入题库，先选已学的知识点。');
         const q = pool[attempts.length % pool.length];
         const ticket = randomUUID();
         run('DELETE FROM tickets WHERE user_id=?', user.id);
@@ -1447,6 +1451,7 @@ export const server = http.createServer(async (req, res) => {
               level: levelFor(rows),
               total: rows.length,
               correct: rows.filter((r) => r.correct).length,
+              bank: questions.filter((q) => q.topic === t).length,
             };
           }),
         );
@@ -1494,10 +1499,15 @@ export const server = http.createServer(async (req, res) => {
       }
       if (path === '/api/teacher/knowledge' && req.method === 'GET') {
         if (user.role !== 'teacher') throw error(403, '此页面仅供教师使用。');
-        const cls = String(url.searchParams.get('class') ?? '').slice(0, 60),
-          course =
-            String(url.searchParams.get('course') ?? '').slice(0, 60) ||
-            workbench.DEFAULT_COURSE;
+        const cls =
+            String(url.searchParams.get('class') ?? '')
+              .slice(0, 60)
+              .trim() ||
+            workbench.classes()[0] ||
+            '';
+        const course =
+          String(url.searchParams.get('course') ?? '').slice(0, 60) ||
+          workbench.DEFAULT_COURSE;
         return json(res, {
           classes: workbench.classes(),
           course,

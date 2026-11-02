@@ -153,13 +153,21 @@ test('分层规则与知识点题库完整性', () => {
     1,
   );
   assert.equal(levelFor(Array.from({ length: 20 }, () => ({ correct: 1 }))), 3);
-  assert.equal(questions.length, 44);
-  for (const t of topics) {
+  assert.equal(questions.length, 52);
+  assert.equal(
+    topics.length,
+    22,
+    '知识点体系应按考纲 22 个知识点排序（当前教学进度到第 4 个）',
+  );
+  for (const t of topics.filter((t) =>
+    questions.some((q) => q.topic === t),
+  )) {
+    const pool = questions.filter((q) => q.topic === t);
     for (const level of [1, 2, 3]) {
-      const pool = questions.filter((q) => q.topic === t && q.level === level);
-      const min = t === '运算与表达式' ? 8 : 1;
-      assert.ok(pool.length >= min, `${String(t)} 层级 ${level} 题量不足`);
-      for (const q of pool) {
+      const lv = pool.filter((q) => q.level === level);
+      const min = t === '运算与表达式' ? 8 : 0;
+      assert.ok(lv.length >= min, `${String(t)} 层级 ${level} 题量不足`);
+      for (const q of lv) {
         if (q.open) {
           assert.ok(q.code, `${String(q.id)} 程序阅读题缺少代码`);
           assert.ok(
@@ -226,7 +234,7 @@ test('对话流、提示层级、历史保存和账号隔离', async () => {
   const [code, c] = await data(
     '/api/conversations',
     'POST',
-    { topic: '循环结构', mode: '程序调试' },
+    { topic: 'for语句', mode: '程序调试' },
     cookieA,
   );
   assert.equal(code, 201);
@@ -280,7 +288,7 @@ test('模型错误和流中断不保存半轮对话，错误不泄露上游内�
   const [, c] = await data(
     '/api/conversations',
     'POST',
-    { topic: '数组', mode: '启发式答疑' },
+    { topic: '一维数组', mode: '启发式答疑' },
     cookieA,
   );
   upstreamError = true;
@@ -314,13 +322,13 @@ test('并发限制及同一账号防重复提交', async () => {
   const [, a] = await data(
     '/api/conversations',
     'POST',
-    { topic: '函数', mode: '启发式答疑' },
+    { topic: '函数定义', mode: '启发式答疑' },
     cookieA,
   );
   const [, b] = await data(
     '/api/conversations',
     'POST',
-    { topic: '函数', mode: '启发式答疑' },
+    { topic: '函数定义', mode: '启发式答疑' },
     cookieB,
   );
   slow = true;
@@ -357,7 +365,7 @@ test('并发限制及同一账号防重复提交', async () => {
 });
 test('客观判题、禁止重放、错题隔离及教师统计', async () => {
   const [, q] = await data(
-    '/api/practice?topic=' + encodeURIComponent('循环结构'),
+    '/api/practice?topic=' + encodeURIComponent('for语句'),
     'GET',
     undefined,
     cookieB,

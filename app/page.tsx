@@ -33,12 +33,28 @@ import {
   TableBody,
 } from '@/components/ui/table';
 const topics = [
-  '输入输出与运算符',
+  '数据表示与处理',
   '运算与表达式',
-  '选择结构',
-  '循环结构',
-  '数组',
-  '函数',
+  '赋值语句与赋值表达式',
+  '数据输入输出',
+  '顺序结构',
+  '选择结构和条件判断',
+  'if语句',
+  '选择结构的嵌套',
+  'switch多分支选择结构',
+  'while和do-while',
+  'for语句',
+  '循环嵌套结构',
+  'break与continue控制循环语句',
+  '一维数组',
+  '二维数组',
+  '字符数组',
+  '函数定义',
+  '函数调用',
+  '函数嵌套与递归调用',
+  '变量的作用域（局部变量和全局变量）',
+  '文件打开与关闭',
+  '文件的读写',
 ];
 const modes = ['启发式答疑', '程序调试', '同类练习'];
 const levels = ['', '基础巩固', '进阶练习', '综合应用'];
@@ -51,6 +67,7 @@ type Progress = {
   level: number;
   total: number;
   correct: number;
+  bank: number;
 };
 type Question = {
   id: string;
@@ -379,7 +396,7 @@ export default function Home() {
     ready: boolean;
     model: string;
   } | null>(null);
-  const [topic, setTopic] = useState('循环结构'),
+  const [topic, setTopic] = useState('运算与表达式'),
     [mode, setMode] = useState(modes[0]);
   const [conversations, setConversations] = useState<Conversation[]>([]),
     [active, setActive] = useState<Conversation | null>(null),
@@ -405,7 +422,7 @@ export default function Home() {
   const [question, setQuestion] = useState<Question | null>(null),
     [answer, setAnswer] = useState(''),
     [result, setResult] = useState<Result | null>(null),
-    [practiceTopic, setPracticeTopic] = useState('循环结构');
+    [practiceTopic, setPracticeTopic] = useState('运算与表达式');
   const [kb, setKb] = useState<KnowledgeState | null>(null),
     [wbClass, setWbClass] = useState(''),
     [wbCourse, setWbCourse] = useState(''),
@@ -420,9 +437,11 @@ export default function Home() {
     ),
     [arenaBusy, setArenaBusy] = useState(false);
   const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null);
-  // 知识点下拉列表以服务器题库为准（/api/progress 每个知识点一行），
-  // 避免前端写死的列表与服务器不一致（选了一个却被服务器拒绝）。
-  const topicChoices = progress.length ? progress.map((p) => p.topic) : topics;
+  // 避免前端写死的列表与服务器不一致（选了一个却被服务器拒绝）；
+  // 没录入题目的知识点先从下拉里隐藏，免得选了抽不出题。
+  const topicChoices = progress.length
+    ? progress.filter((p) => p.bank > 0).map((p) => p.topic)
+    : topics;
   const chatTopic = topicChoices.includes(topic) ? topic : topicChoices[0];
   const practiceChoice = topicChoices.includes(practiceTopic)
     ? practiceTopic
@@ -1579,8 +1598,9 @@ export default function Home() {
                 />
               </div>
               <p className="muted">
-                内置 44 道原创题：“运算与表达式”每级 8–11 题，其中 6
-                道是程序阅读填空题（取自教材项目三）；其余知识点每级 1
+                内置 52 道原创题（按考纲 22 个知识点编号排列，当前已学 1–4）：
+                “运算与表达式”每级 8–11 题，其中 6
+                道是程序阅读填空题（取自教材项目三）；其余已学知识点每级 1–3
                 题，会重复出现。当前记录用于验证教学流程，不作为正式能力测评。
               </p>
               {!question || question.topic !== practiceChoice ? (
@@ -1750,11 +1770,11 @@ export default function Home() {
             <section className="content-panel">
               <h2>段位排名</h2>
               <div className="rank-legend">
-                <span className="tier-badge tier-青铜">青铜</span>输入输出与运算符 ·
-                <span className="tier-badge tier-白银">白银</span>运算与表达式 ·
-                <span className="tier-badge tier-铂金">铂金</span>选择结构 ·
-                <span className="tier-badge tier-钻石">钻石</span>循环结构、数组 ·
-                <span className="tier-badge tier-王者">王者</span>函数与综合应用
+                <span className="tier-badge tier-青铜">青铜</span>知识点 1–4（数据表示、运算与表达式、赋值、输入输出） ·
+                <span className="tier-badge tier-白银">白银</span>知识点 5–9（顺序与选择结构、if、switch） ·
+                <span className="tier-badge tier-铂金">铂金</span>知识点 10–13（循环结构） ·
+                <span className="tier-badge tier-钻石">钻石</span>知识点 14–16（数组） ·
+                <span className="tier-badge tier-王者">王者</span>知识点 17–22（函数、作用域、文件）
               </div>
               <p className="muted">
                 段位按考纲知识点掌握程度划分，每段 1–5 星；初始星位按站内学习折算（练习判对、提交代码、对话、错题、在线运行），只升不降；排位赛胜利 +1 星，失败不扣星。
@@ -1852,7 +1872,7 @@ export default function Home() {
                   </p>
                 )}
                 <p className="muted">
-                  题目范围＝AI工作台里设置的“已学知识点”（未设置时默认到“输入输出与运算符”“运算与表达式”）；同一时刻匹配的人超过
+                  题目范围＝AI工作台里设置的“已学知识点”（未设置时默认到考纲前 4 个：数据表示与处理、运算与表达式、赋值语句与赋值表达式、数据输入输出）；同一时刻匹配的人超过
                   2 人时配实力最接近的两人，一人时约 20 秒后派同段位 AI 对手。代码通过全部测试用例，或比对手通过比例高，就获胜（+1
                   星），没过只算输、不扣星。题目和你的代码都会保存（“提交代码”里显示为“排位赛 · 题目名”）。
                 </p>
@@ -2179,7 +2199,7 @@ export default function Home() {
                 <div className="wb-messages">
                   {!wbMessages.length && (
                     <p className="empty-state">
-                      可以这样命令代理：“随机抽一名学生”“AI生成最新知识点题目抽一名学生回答”“已学知识点有哪些”“今天讲了循环结构，标记为已学”。
+                      可以这样命令代理：“随机抽一名学生”“AI生成最新知识点题目抽一名学生回答”“已学知识点有哪些”“今天讲了 for 语句，标记为已学”。
                     </p>
                   )}
                   {wbMessages.map((m) => (

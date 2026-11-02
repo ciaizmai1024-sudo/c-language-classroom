@@ -362,9 +362,13 @@ test('在线编译运行按学号入库：教师可查知识点统计与明细',
   assert.ok(records.runTopics.length >= 1);
   assert.ok(
     records.runTopics.every((t) =>
-      ['输入输出与运算符', '选择结构', '循环结构', '数组', '函数'].includes(
-        t.topic,
-      ),
+      [
+        '数据表示与处理',
+        '选择结构和条件判断',
+        'while和do-while',
+        '一维数组',
+        '函数定义',
+      ].includes(t.topic),
     ),
   );
 

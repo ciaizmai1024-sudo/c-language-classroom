@@ -62,7 +62,7 @@ async function call(path, data, cookie) {
 async function conversation(cookie) {
   const r = await call(
     '/api/conversations',
-    { topic: '循环结构', mode: '启发式答疑' },
+    { topic: 'for语句', mode: '启发式答疑' },
     cookie,
   );
   return (await r.json()).id;

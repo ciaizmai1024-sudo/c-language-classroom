@@ -18,11 +18,11 @@ import { complete, knowledgeState, DEFAULT_COURSE } from './workbench.mjs';
 
 export const TIERS = ['青铜', '白银', '铂金', '钻石', '王者'];
 export const TIER_SCOPE = [
-  '输入输出与运算符',
-  '运算与表达式',
-  '选择结构',
-  '循环结构 · 数组',
-  '函数与综合应用',
+  '知识点 1–4：数据表示、运算与表达式、赋值、数据输入输出',
+  '知识点 5–9：顺序结构、选择结构、if、switch',
+  '知识点 10–13：while/for 循环与 break、continue',
+  '知识点 14–16：一维、二维与字符数组',
+  '知识点 17–22：函数、作用域与文件',
 ];
 export const MAX_STARS = 25;
 const CC = process.env.CC || 'cc';
@@ -239,11 +239,11 @@ export function ranking(cls) {
 
 export function learnedTopics(cls, course) {
   const learned = knowledgeState(cls, course).filter((i) => i.learned).map((i) => i.topic);
-  return learned.length ? learned : topics.slice(0, 2);
+  return learned.length ? learned : topics.slice(0, 4);
 }
 const BANK = [
   {
-    topic: '输入输出与运算符',
+    topic: '数据输入输出',
     level: 1,
     title: '两数之和',
     description:
@@ -257,7 +257,7 @@ const BANK = [
       '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d\\n",a+b);return 0;}',
   },
   {
-    topic: '输入输出与运算符',
+    topic: '数据输入输出',
     level: 1,
     title: '长方形面积',
     description:
@@ -355,7 +355,7 @@ const BANK = [
       '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d %d %d\\n",a+b,a-b,a*b,a/b);return 0;}',
   },
   {
-    topic: '选择结构',
+    topic: 'if语句',
     level: 2,
     title: '奇偶判断',
     description: '读入一个 int，是偶数输出 even，是奇数输出 odd（单独一行）。',
@@ -368,7 +368,7 @@ const BANK = [
       '#include <stdio.h>\nint main(void){int n;scanf("%d",&n);if(n%2==0)printf("even\\n");else printf("odd\\n");return 0;}',
   },
   {
-    topic: '循环结构',
+    topic: 'for语句',
     level: 2,
     title: '累加 1 到 n',
     description: '读入一个 int n（1≤n≤100），输出 1+2+…+n 的值（单独一行）。',

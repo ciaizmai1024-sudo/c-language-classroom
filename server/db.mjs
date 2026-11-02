@@ -36,6 +36,37 @@ if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'class'
 db.exec(
   "UPDATE users SET class='26计算机职教高考班' WHERE role='student' AND class=''",
 );
+// 迁移：知识点体系换为考纲 22 个知识点（按教材章节顺序）。
+// 旧的六分大类名称在历史记录里改写到最接近的新知识点，保证学习统计不断档。
+for (const [from, to] of [
+  ['输入输出与运算符', '运算与表达式'],
+  ['选择结构', 'if语句'],
+  ['循环结构', 'for语句'],
+  ['数组', '一维数组'],
+  ['函数', '函数定义'],
+]) {
+  for (const t of ['attempts', 'mistakes', 'conversations'])
+    db.prepare(`UPDATE ${t} SET topic=? WHERE topic=?`).run(to, from);
+  db.prepare('DELETE FROM knowledge WHERE topic=?').run(from);
+}
+// 班级第一次建档时，按当前教学进度（考纲 1–4）播上“已学”；
+// 教师手动改过的知识点（包括改回未学）不会被覆盖。
+for (const { class: cls } of db
+  .prepare(
+    "SELECT DISTINCT class FROM users WHERE role='student' AND class<>''",
+  )
+  .all())
+  for (const t of [
+    '数据表示与处理',
+    '运算与表达式',
+    '赋值语句与赋值表达式',
+    '数据输入输出',
+  ])
+    db.prepare(
+      `INSERT INTO knowledge(class,course,topic,learned,updated)
+       SELECT ?,?,?,1,? WHERE NOT EXISTS(
+         SELECT 1 FROM knowledge WHERE class=? AND course=? AND topic=?)`,
+    ).run(cls, 'C语言程序设计', t, Date.now(), cls, 'C语言程序设计', t);
 export const all = (sql, ...args) => db.prepare(sql).all(...args);
 export const get = (sql, ...args) => db.prepare(sql).get(...args);
 export const run = (sql, ...args) => db.prepare(sql).run(...args);
