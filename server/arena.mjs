@@ -359,6 +359,76 @@ const BANK = [
       '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d %d %d\\n",a+b,a-b,a*b,a/b);return 0;}',
   },
   {
+    topic: '数据表示与处理',
+    level: 1,
+    title: '十进制转大写十六进制',
+    description:
+      '从键盘读入一个非负 int 整数，用 %X 输出它的大写十六进制形式（单独一行，不带 0x 前缀）。',
+    tests: [
+      { in: '255', out: 'FF' },
+      { in: '16', out: '10' },
+      { in: '0', out: '0' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int n;scanf("%d",&n);printf("%X\\n",n);return 0;}',
+  },
+  {
+    topic: '数据表示与处理',
+    level: 1,
+    title: '字符的 ASCII 码',
+    description:
+      '从键盘读入一个可见字符（单个字母或数字），输出它的 ASCII 码十进制值（单独一行整数）。',
+    tests: [
+      { in: 'A', out: '65' },
+      { in: 'a', out: '97' },
+      { in: '0', out: '48' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){char c;scanf("%c",&c);printf("%d\\n",c);return 0;}',
+  },
+  {
+    topic: '数据表示与处理',
+    level: 2,
+    title: '十进制转八进制',
+    description:
+      '从键盘读入一个非负 int 整数，用 %o 输出它的八进制形式（单独一行，不带前导 0；输入为 0 时输出 0）。',
+    tests: [
+      { in: '8', out: '10' },
+      { in: '64', out: '100' },
+      { in: '7', out: '7' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){unsigned n;scanf("%u",&n);printf("%o\\n",n);return 0;}',
+  },
+  {
+    topic: '赋值语句与赋值表达式',
+    level: 1,
+    title: '复合赋值计算',
+    description:
+      '读入一个 int x；接着执行 x *= 3; 再执行 x -= 10;，输出最终 x 的值（单独一行整数）。',
+    tests: [
+      { in: '5', out: '5' },
+      { in: '10', out: '20' },
+      { in: '0', out: '-10' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int x;scanf("%d",&x);x*=3;x-=10;printf("%d\\n",x);return 0;}',
+  },
+  {
+    topic: '赋值语句与赋值表达式',
+    level: 2,
+    title: '赋值表达式 a+=b-c',
+    description:
+      '读入三个 int a b c（一行、空格分隔）；执行 a += b - c; 后输出 a 的值（单独一行整数）。',
+    tests: [
+      { in: '5 3 1', out: '7' },
+      { in: '0 10 4', out: '6' },
+      { in: '-2 2 5', out: '-5' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b,c;scanf("%d %d %d",&a,&b,&c);a+=b-c;printf("%d\\n",a);return 0;}',
+  },
+  {
     topic: 'if语句',
     level: 2,
     title: '奇偶判断',
@@ -390,12 +460,49 @@ function bankQuestion(learned) {
   const use = pool.length ? pool : BANK.slice(0, 3);
   return use[Math.floor(Math.random() * use.length)];
 }
+// 已学范围内有题库题就直接用（毫秒级）；只有范围外没题才去调模型出题。
+// 否则 60 人同时匹配会把本机模型队列堵死，join 一次要等 40 秒。
+function bankPicked(learned) {
+  const pool = BANK.filter((t) => learned.includes(t.topic));
+  if (!pool.length) return null;
+  const t = pool[Math.floor(Math.random() * pool.length)];
+  return {
+    topic: t.topic,
+    level: t.level,
+    title: t.title,
+    description: t.description,
+    tests: t.tests,
+    answer: t.answer,
+    source: 'bank',
+  };
+}
+function saveQuestion(cls, course, picked) {
+  run(
+    'INSERT INTO arena_questions(class,course,topic,level,title,description,stdin_example,expected,tests,answer,source,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+    cls,
+    course,
+    picked.topic,
+    picked.level,
+    picked.title,
+    picked.description,
+    picked.tests[0].in,
+    picked.tests[0].out,
+    JSON.stringify(picked.tests),
+    picked.answer,
+    picked.source,
+    Date.now(),
+  );
+  return get('SELECT * FROM arena_questions WHERE id=last_insert_rowid()');
+}
 function allowedText(learned) {
   const parts = [];
-  if (!learned.includes('选择结构')) parts.push('禁止 if / switch（条件表达式 ? : 可以用）');
-  if (!learned.includes('循环结构')) parts.push('禁止 for / while / do');
-  if (!learned.includes('数组')) parts.push('禁止数组');
-  if (!learned.includes('函数')) parts.push('禁止自定义函数（只用 main）');
+  if (!learned.includes('if语句') && !learned.includes('switch多分支选择结构'))
+    parts.push('禁止 if / switch（条件表达式 ? : 可以用）');
+  if (!learned.includes('for语句') && !learned.includes('while和do-while'))
+    parts.push('禁止 for / while / do');
+  if (!learned.includes('一维数组')) parts.push('禁止数组');
+  if (!learned.includes('函数定义'))
+    parts.push('禁止自定义函数（只用 main）');
   return `只考这些知识点：${learned.join('、')}。${parts.join('；')}。`;
 }
 async function makeQuestion(user, cls, course, ctx, stars) {
@@ -465,22 +572,7 @@ JSON 格式：{"title":"题目名","description":"题面(含输入格式、输�
       source: 'bank',
     };
   }
-  run(
-    'INSERT INTO arena_questions(class,course,topic,level,title,description,stdin_example,expected,tests,answer,source,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-    cls,
-    course,
-    picked.topic,
-    picked.level,
-    picked.title,
-    picked.description,
-    picked.tests[0].in,
-    picked.tests[0].out,
-    JSON.stringify(picked.tests),
-    picked.answer,
-    picked.source,
-    Date.now(),
-  );
-  return get('SELECT * FROM arena_questions WHERE id=last_insert_rowid()');
+  return saveQuestion(cls, course, picked);
 }
 function viewOf(q) {
   return {
@@ -540,6 +632,10 @@ function payload(m, user) {
         ? Math.max(0, Math.ceil((WAIT_MS - (Date.now() - m.created)) / 1000))
         : null,
     deadline: m.created + FINALIZE_AFTER_MS,
+    secondsLeft: Math.max(
+      0,
+      Math.ceil((m.created + FINALIZE_AFTER_MS - Date.now()) / 1000),
+    ),
     question: viewOf(q),
     opponent: { name: opponentName(m, user.id), ai: !!m.ai },
     result: done
@@ -594,7 +690,10 @@ export async function join(user, ctx) {
     );
     return payload(get('SELECT * FROM arena_matches WHERE id=?', m.id), user);
   }
-  const q = await makeQuestion(me, me.class, course, ctx, myStars);
+  const bank = bankPicked(learnedTopics(me.class, course));
+  const q = bank
+    ? saveQuestion(me.class, course, bank)
+    : await makeQuestion(me, me.class, course, ctx, myStars);
   run(
     'INSERT INTO arena_matches(class,user_a,user_b,ai,question_id,status,created) VALUES(?,?,?,?,?,?,?)',
     me.class,

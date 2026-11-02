@@ -205,6 +205,7 @@ type ArenaMatch = {
   waited: number;
   aiLeft: number | null;
   deadline: number;
+  secondsLeft?: number | null;
   question: {
     id: number;
     topic: string;
@@ -446,7 +447,8 @@ export default function Home() {
     ),
     [arenaBusy, setArenaBusy] = useState(false);
   const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null),
-    [clock, setClock] = useState(() => Date.now());
+    [clock, setClock] = useState(() => Date.now()),
+    [matchFetchedAt, setMatchFetchedAt] = useState(0);
   // 避免前端写死的列表与服务器不一致（选了一个却被服务器拒绝）；
   // 没录入题目的知识点先从下拉里隐藏，免得选了抽不出题。
   const topicChoices = progress.length
@@ -562,6 +564,10 @@ export default function Home() {
     setError('');
     try {
       setArena(await api<ArenaState>('/arena/join', 'POST', {}));
+    } catch (e) {
+      setError((e as Error).message);
+      // 可能是页面状态陈旧（比如服务端已派 AI 结算）；拉一次最新状态。
+      void loadArena().catch(() => {});
     } finally {
       setArenaBusy(false);
     }
@@ -593,6 +599,7 @@ export default function Home() {
       );
     } catch (e) {
       setError((e as Error).message);
+      void loadArena().catch(() => {});
     } finally {
       setArenaBusy(false);
     }
@@ -607,25 +614,37 @@ export default function Home() {
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, arena?.match?.id, arena?.match?.status]);
-  // 对局进行中每秒走一次表；倒计时走完自动向服务端要结算结果。
+  // 倒计时以服务端下发的剩余秒数为基准，本地只走时间差；
+  // 学生机时钟不准（快/慢几小时）也不会把倒计时算成几千分钟。
+  useEffect(() => {
+    if (!arena?.match) return;
+    setMatchFetchedAt(Date.now());
+    setClock(Date.now());
+  }, [arena?.match]);
   useEffect(() => {
     if (!arena?.match || arena.match.status === 'over') return;
     const timer = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [arena?.match?.id, arena?.match?.status]);
+  const matchLeft = arena?.match
+    ? Math.max(
+        0,
+        (arena.match.secondsLeft ??
+          Math.ceil((arena.match.deadline - clock) / 1000)) -
+          Math.max(0, Math.floor((clock - matchFetchedAt) / 1000)),
+      )
+    : 0;
+  // 倒计时走完（以服务端秒数为准）后，向服务端要一次结算结果。
   useEffect(() => {
     const m = arena?.match;
-    if (tab !== 'arena' || !m || m.status !== 'play' || clock < m.deadline)
+    if (tab !== 'arena' || !m || m.status !== 'play' || matchLeft > 0)
       return;
     const timer = setTimeout(() => {
       void loadArena().catch(() => {});
     }, 1500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, arena?.match?.id, arena?.match?.status, arena?.match?.deadline, clock]);
-  const matchLeft = arena?.match
-    ? Math.max(0, Math.ceil((arena.match.deadline - clock) / 1000))
-    : 0;
+  }, [tab, arena?.match?.id, arena?.match?.status, matchLeft]);
   // 对局没打完，学习对话/练习/作业等其他页面全部禁用，并强制停在排位赛页。
   const lockTabs =
     user?.role === 'student' &&

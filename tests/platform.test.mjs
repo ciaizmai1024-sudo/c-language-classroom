@@ -561,6 +561,12 @@ test('排位赛：人机 AI 降级题库、判题通过加星、真人匹配比�
   assert.equal(first.match.status, 'wait');
   assert.ok(first.match.aiLeft !== null && first.match.aiLeft >= 0);
   assert.ok(first.match.deadline > Date.now());
+  assert.ok(
+    typeof first.match.secondsLeft === 'number' &&
+      first.match.secondsLeft > 500 &&
+      first.match.secondsLeft <= 600,
+    '服务端应下发剩余秒数（默认 10 分钟局）',
+  );
   assert.ok(first.match.question.description);
   assert.ok(first.rank.tier, '段位信息缺失');
   // 同一时刻只有他一人排队 → 超时后自动变成同段位 AI 对手
@@ -590,25 +596,17 @@ test('排位赛：人机 AI 降级题库、判题通过加星、真人匹配比�
   const [, again] = await data('/api/arena/join', 'POST', {}, cookieA);
   await new Promise((r) => setTimeout(r, 1600));
   const [, second] = await data('/api/arena/status', 'GET', undefined, cookieA);
-  const key = second.match.question.title;
-  const answerCode = {
-    '两数之和': '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d\\n",a+b);return 0;}',
-    '长方形面积':
-      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d\\n",a*b);return 0;}',
-    '整商与余数':
-      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d\\n",a/b,a%b);return 0;}',
-    '除以 8 的浮点结果':
-      '#include <stdio.h>\nint main(void){int n;scanf("%d",&n);printf("%f\\n",n/8.0);return 0;}',
-    '秒数换算':
-      '#include <stdio.h>\nint main(void){int t;scanf("%d",&t);printf("%d %d %d\\n",t/3600,t%3600/60,t%60);return 0;}',
-    '小写字母转大写':
-      '#include <stdio.h>\nint main(void){char c;scanf("%c",&c);printf("%c\\n",c-32);return 0;}',
-    '三个数取最大（条件表达式）':
-      '#include <stdio.h>\nint main(void){int a,b,c,m;scanf("%d %d %d",&a,&b,&c);m=(a>b?a:b)>c?(a>b?a:b):c;printf("%d\\n",m);return 0;}',
-    '四则运算一行输出':
-      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d %d %d\\n",a+b,a-b,a*b,a/b);return 0;}',
-  }[key];
-  assert.ok(answerCode, `题库出了未知题目：${key}`);
+  // 参考答案直接取自题目存档（题库扩充后不必再维护一张写死的映射表）。
+  const [, soloArch] = await data(
+    '/api/teacher/arena',
+    'GET',
+    undefined,
+    teacher,
+  );
+  const answerCode = soloArch.questions.find(
+    (q) => q.id === second.match.question.id,
+  )?.answer;
+  assert.ok(answerCode, `题目没有参考答案：${second.match.question.title}`);
   const [, won] = await data(
     '/api/arena/answer',
     'POST',
