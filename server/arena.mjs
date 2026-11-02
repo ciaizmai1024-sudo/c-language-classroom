@@ -297,9 +297,149 @@ export function learnedTopics(cls, course) {
   return learned.length ? learned : topics.slice(0, 4);
 }
 const BANK = [
+  // —— 1～2 星入门题：2026-11-02 课堂实测原题库偏难（168 次提交仅 5 次全过），
+  // 原题全部定位为 3 星，下面补充真正能从零写出来的 1～2 星题。——
   {
     topic: "数据输入输出",
     level: 1,
+    title: "Hello, World!",
+    description:
+      "这道题不需要输入。程序输出 Hello, World!（注意逗号、感叹号和大写字母，单独一行）。",
+    tests: [
+      { in: "", out: "Hello, World!" },
+      { in: "", out: "Hello, World!" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){printf("Hello, World!\\n");return 0;}',
+  },
+  {
+    topic: "数据输入输出",
+    level: 1,
+    title: "输出这个整数",
+    description: "从键盘读入一个 int 整数，把它原样输出（单独一行）。",
+    tests: [
+      { in: "42", out: "42" },
+      { in: "-7", out: "-7" },
+      { in: "0", out: "0" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int n;scanf("%d",&n);printf("%d\\n",n);return 0;}',
+  },
+  {
+    topic: "数据输入输出",
+    level: 2,
+    title: "两个数倒着输出",
+    description:
+      "从键盘读入两个 int 整数（一行，空格分隔），把它们交换位置后输出（一行，中间一个空格）。",
+    tests: [
+      { in: "3 5", out: "5 3" },
+      { in: "-2 9", out: "9 -2" },
+      { in: "0 100", out: "100 0" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d\\n",b,a);return 0;}',
+  },
+  {
+    topic: "运算与表达式",
+    level: 1,
+    title: "这个数的 2 倍",
+    description: "从键盘读入一个 int 整数，输出它的 2 倍（单独一行整数）。",
+    tests: [
+      { in: "9", out: "18" },
+      { in: "-4", out: "-8" },
+      { in: "0", out: "0" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int n;scanf("%d",&n);printf("%d\\n",2*n);return 0;}',
+  },
+  {
+    topic: "运算与表达式",
+    level: 1,
+    title: "三个整数求和",
+    description:
+      "从键盘读入三个 int 整数（一行，空格分隔），输出它们的和（单独一行整数）。",
+    tests: [
+      { in: "1 2 3", out: "6" },
+      { in: "-1 -2 -3", out: "-6" },
+      { in: "10 20 -30", out: "0" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b,c;scanf("%d %d %d",&a,&b,&c);printf("%d\\n",a+b+c);return 0;}',
+  },
+  {
+    topic: "运算与表达式",
+    level: 2,
+    title: "秒换算成分钟",
+    description:
+      "从键盘读入一个 int 秒数，一行输出换算结果：分钟数和剩余的秒数，中间一个空格（例如 125 秒输出 2 5）。",
+    tests: [
+      { in: "125", out: "2 5" },
+      { in: "60", out: "1 0" },
+      { in: "0", out: "0 0" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int s;scanf("%d",&s);printf("%d %d\\n",s/60,s%60);return 0;}',
+  },
+  {
+    topic: "数据表示与处理",
+    level: 1,
+    title: "字符的 ASCII 码",
+    description:
+      "从键盘读入一个字符（字母或数字都行），输出它的 ASCII 码值（单独一行整数）。",
+    tests: [
+      { in: "A", out: "65" },
+      { in: "a", out: "97" },
+      { in: "0", out: "48" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){char c;scanf(" %c",&c);printf("%d\\n",c);return 0;}',
+  },
+  {
+    topic: "数据表示与处理",
+    level: 2,
+    title: "字母表里的下一个字母",
+    description:
+      "从键盘读入一个大写字母（A～Y），输出字母表里紧跟着它的下一个字母（单独一行，别多输出别的东西）。",
+    tests: [
+      { in: "A", out: "B" },
+      { in: "F", out: "G" },
+      { in: "Y", out: "Z" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){char c;scanf(" %c",&c);printf("%c\\n",c+1);return 0;}',
+  },
+  {
+    topic: "赋值语句与赋值表达式",
+    level: 1,
+    title: "先加 7 再输出",
+    description:
+      "从键盘读入一个 int 整数存入 x，执行 x+=7 之后输出 x 的值（单独一行整数）。",
+    tests: [
+      { in: "5", out: "12" },
+      { in: "-7", out: "0" },
+      { in: "0", out: "7" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int x;scanf("%d",&x);x+=7;printf("%d\\n",x);return 0;}',
+  },
+  {
+    topic: "赋值语句与赋值表达式",
+    level: 2,
+    title: "用中间变量交换两个数",
+    description:
+      "从键盘读入两个 int 整数 a、b（一行，空格分隔），借助中间变量 t 交换它们的值，然后按 a、b 的顺序输出，每个数单独一行。",
+    tests: [
+      { in: "3 5", out: "5\n3" },
+      { in: "-2 9", out: "9\n-2" },
+      { in: "7 0", out: "0\n7" },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b,t;scanf("%d %d",&a,&b);t=a;a=b;b=t;printf("%d\\n%d\\n",a,b);return 0;}',
+  },
+
+  {
+    topic: "数据输入输出",
+    level: 3,
     title: "两数之和",
     description:
       "从键盘读入两个 int 整数（一行，中间一个空格），输出它们的和（单独一行整数）。",
@@ -313,7 +453,7 @@ const BANK = [
   },
   {
     topic: "数据输入输出",
-    level: 1,
+    level: 3,
     title: "长方形面积",
     description:
       "从键盘读入长方形的长和宽（一行两个 int，空格分隔），输出面积（单独一行整数）。",
@@ -327,7 +467,7 @@ const BANK = [
   },
   {
     topic: "运算与表达式",
-    level: 1,
+    level: 3,
     title: "整商与余数",
     description:
       "从键盘读入两个正整数 a、b（一行，空格分隔），一行输出 a/b 的整商和 a%b 的余数，中间一个空格。",
@@ -341,7 +481,7 @@ const BANK = [
   },
   {
     topic: "运算与表达式",
-    level: 2,
+    level: 3,
     title: "除以 8 的浮点结果",
     description:
       "从键盘读入一个 int 整数 n，输出 n/8.0 的值（用默认 %f 格式，单独一行；判对按数值容差）。",
@@ -355,7 +495,7 @@ const BANK = [
   },
   {
     topic: "运算与表达式",
-    level: 2,
+    level: 3,
     title: "秒数换算",
     description:
       "从键盘读入总秒数 t（int），一行按顺序输出 时、分、秒 三个整数，中间空格分隔（用 / 和 % 表达式完成）。",
@@ -369,7 +509,7 @@ const BANK = [
   },
   {
     topic: "运算与表达式",
-    level: 2,
+    level: 3,
     title: "小写字母转大写",
     description:
       "从键盘读入一个小写字母（char），输出它的大写形式（单独一行；用字符参与算术的知识点完成，例如减 32）。",
@@ -383,7 +523,7 @@ const BANK = [
   },
   {
     topic: "运算与表达式",
-    level: 2,
+    level: 3,
     title: "三个数取最大（条件表达式）",
     description:
       "从键盘读入三个 int（一行，空格分隔），输出最大值（单独一行）。只能用条件表达式 ? : 或关系表达式，不用 if。",
@@ -397,7 +537,7 @@ const BANK = [
   },
   {
     topic: "运算与表达式",
-    level: 1,
+    level: 3,
     title: "四则运算一行输出",
     description:
       "从键盘读入两个 int a、b（一行，空格分隔，b 不为 0），一行依次输出 a+b、a-b、a*b、a/b（整商），空格分隔。",
@@ -411,7 +551,7 @@ const BANK = [
   },
   {
     topic: "数据表示与处理",
-    level: 1,
+    level: 3,
     title: "十进制转大写十六进制",
     description:
       "从键盘读入一个非负 int 整数，用 %X 输出它的大写十六进制形式（单独一行，不带 0x 前缀）。",
@@ -425,7 +565,7 @@ const BANK = [
   },
   {
     topic: "数据表示与处理",
-    level: 1,
+    level: 3,
     title: "字符的 ASCII 码",
     description:
       "从键盘读入一个可见字符（单个字母或数字），输出它的 ASCII 码十进制值（单独一行整数）。",
@@ -439,7 +579,7 @@ const BANK = [
   },
   {
     topic: "数据表示与处理",
-    level: 2,
+    level: 3,
     title: "十进制转八进制",
     description:
       "从键盘读入一个非负 int 整数，用 %o 输出它的八进制形式（单独一行，不带前导 0；输入为 0 时输出 0）。",
@@ -453,7 +593,7 @@ const BANK = [
   },
   {
     topic: "赋值语句与赋值表达式",
-    level: 1,
+    level: 3,
     title: "复合赋值计算",
     description:
       "读入一个 int x；接着执行 x *= 3; 再执行 x -= 10;，输出最终 x 的值（单独一行整数）。",
@@ -467,7 +607,7 @@ const BANK = [
   },
   {
     topic: "赋值语句与赋值表达式",
-    level: 2,
+    level: 3,
     title: "赋值表达式 a+=b-c",
     description:
       "读入三个 int a b c（一行、空格分隔）；执行 a += b - c; 后输出 a 的值（单独一行整数）。",
@@ -481,7 +621,7 @@ const BANK = [
   },
   {
     topic: "if语句",
-    level: 2,
+    level: 3,
     title: "奇偶判断",
     description: "读入一个 int，是偶数输出 even，是奇数输出 odd（单独一行）。",
     tests: [
@@ -494,7 +634,7 @@ const BANK = [
   },
   {
     topic: "for语句",
-    level: 2,
+    level: 3,
     title: "累加 1 到 n",
     description: "读入一个 int n（1≤n≤100），输出 1+2+…+n 的值（单独一行）。",
     tests: [
