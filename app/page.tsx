@@ -160,6 +160,82 @@ type WBMessage = {
   detail: string;
   created: number;
 };
+type RankRow = {
+  rank: number;
+  id: string;
+  name: string;
+  class: string;
+  stars: number;
+  wins: number;
+  losses: number;
+  tier: string;
+  starsInTier: number;
+  scope: string;
+};
+type RankState = { classes: string[]; class: string; rows: RankRow[] };
+type ArenaSummary = {
+  stars: number;
+  wins: number;
+  losses: number;
+  tier: string;
+  starsInTier: number;
+  scope: string;
+};
+type ArenaMatch = {
+  id: number;
+  status: 'wait' | 'play' | 'over';
+  ai: boolean;
+  waited: number;
+  question: {
+    id: number;
+    topic: string;
+    level: number;
+    title: string;
+    description: string;
+    stdin_example: string;
+    expected: string;
+    source: string;
+  };
+  opponent: { name: string; ai: boolean };
+  result?: {
+    finished: boolean;
+    win: boolean;
+    text: string;
+    pending?: boolean;
+    star?: ArenaSummary;
+    opponentAnswer?: string;
+    opponentPassed?: string;
+  };
+  myAnswer?: { passed: number; total: number; code: string } | null;
+  judge?: {
+    passed: number;
+    total: number;
+    stage: string;
+    message: string;
+    detail: {
+      in: string;
+      out: string;
+      ok: boolean;
+      actual?: string;
+      note?: string;
+    }[];
+  };
+};
+type ArenaState = { rank: ArenaSummary; match: ArenaMatch | null };
+type ArenaArchive = {
+  questions: Record<string, unknown>[];
+  matches: {
+    id: number;
+    user_a: string;
+    user_b: string;
+    ai: number;
+    question_id: number;
+    status: string;
+    winner: string;
+    created: number;
+  }[];
+  answers: Record<string, unknown>[];
+};
 function parseActions(detail: string): WBAction[] {
   try {
     const v: unknown = JSON.parse(detail || '[]');
@@ -336,6 +412,14 @@ export default function Home() {
     [wbMessages, setWbMessages] = useState<WBMessage[]>([]),
     [wbInput, setWbInput] = useState(''),
     [wbSending, setWbSending] = useState(false);
+  const [rank, setRank] = useState<RankState | null>(null),
+    [rankClass, setRankClass] = useState(''),
+    [arena, setArena] = useState<ArenaState | null>(null),
+    [arenaCode, setArenaCode] = useState(
+      '#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n',
+    ),
+    [arenaBusy, setArenaBusy] = useState(false);
+  const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null);
   // 知识点下拉列表以服务器题库为准（/api/progress 每个知识点一行），
   // 避免前端写死的列表与服务器不一致（选了一个却被服务器拒绝）。
   const topicChoices = progress.length ? progress.map((p) => p.topic) : topics;
@@ -429,6 +513,66 @@ export default function Home() {
       setWbSending(false);
     }
   }
+  async function loadRank(cls = rankClass) {
+    const r = await api<RankState>('/rank?class=' + encodeURIComponent(cls || ''));
+    setRank(r);
+    if (!cls && r.class) setRankClass(r.class);
+    if (user?.role === 'teacher')
+      setArenaLog(await api<ArenaArchive>('/teacher/arena'));
+  }
+  async function loadArena() {
+    setArena(await api<ArenaState>('/arena/status'));
+  }
+  async function joinArena() {
+    setArenaBusy(true);
+    setError('');
+    try {
+      setArena(await api<ArenaState>('/arena/join', 'POST', {}));
+    } finally {
+      setArenaBusy(false);
+    }
+  }
+  async function leaveArena() {
+    setArenaBusy(true);
+    try {
+      await api('/arena/leave', 'POST', {});
+      await loadArena();
+    } finally {
+      setArenaBusy(false);
+    }
+  }
+  async function submitArena() {
+    const match = arena?.match;
+    if (!match || arenaBusy) return;
+    setArenaBusy(true);
+    setError('');
+    try {
+      const r = await api<ArenaState>('/arena/answer', 'POST', {
+        matchId: match.id,
+        code: arenaCode,
+      });
+      setArena(r);
+      setNotice(
+        r.match?.judge
+          ? `判定完成：${r.match.judge.message}`
+          : '代码已提交，等待判题。',
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setArenaBusy(false);
+    }
+  }
+  // 匹配中时自动刷新状态；约 20 秒没人入池，服务端会自动派同段位 AI 对手。
+  useEffect(() => {
+    if (tab !== 'arena' || !arena?.match || arena.match.status !== 'wait')
+      return;
+    const timer = setInterval(() => {
+      void loadArena().catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, arena?.match?.id, arena?.match?.status]);
   async function submitCode() {
     lockCodeButtons();
     const item = await api<Submission>('/submissions', 'POST', {
@@ -864,6 +1008,8 @@ export default function Home() {
                   await loadKnowledge();
                   await loadWorkbench();
                 });
+              if (v === 'rank') void act(() => loadRank());
+              if (v === 'arena') void act(loadArena);
             }
           }}
         >
@@ -886,6 +1032,14 @@ export default function Home() {
             <TabsTrigger value="progress" disabled={sending}>
               学习记录
             </TabsTrigger>
+            <TabsTrigger value="rank" disabled={sending}>
+              段位排名
+            </TabsTrigger>
+            {user.role === 'student' && (
+              <TabsTrigger value="arena" disabled={sending}>
+                排位赛
+              </TabsTrigger>
+            )}
             {user.role === 'teacher' && (
               <TabsTrigger value="teacher" disabled={sending}>
                 教师概览
@@ -1592,6 +1746,235 @@ export default function Home() {
               </Table>
             </section>
           </TabsContent>
+          <TabsContent value="rank">
+            <section className="content-panel">
+              <h2>段位排名</h2>
+              <div className="rank-legend">
+                <span className="tier-badge tier-青铜">青铜</span>输入输出与运算符 ·
+                <span className="tier-badge tier-白银">白银</span>运算与表达式 ·
+                <span className="tier-badge tier-铂金">铂金</span>选择结构 ·
+                <span className="tier-badge tier-钻石">钻石</span>循环结构、数组 ·
+                <span className="tier-badge tier-王者">王者</span>函数与综合应用
+              </div>
+              <p className="muted">
+                段位按考纲知识点掌握程度划分，每段 1–5 星；初始星位按站内学习折算（练习判对、提交代码、对话、错题、在线运行），只升不降；排位赛胜利 +1 星，失败不扣星。
+              </p>
+              {user.role === 'teacher' && rank?.classes.length ? (
+                <Choice
+                  label="班级"
+                  value={rankClass}
+                  values={rank.classes}
+                  onChange={(v) => {
+                    setRankClass(v);
+                    void act(() => loadRank(v));
+                  }}
+                />
+              ) : null}
+              {rank ? (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      {['名次', '段位', '学号', '姓名', '胜', '负', '总星数'].map(
+                        (t) => (
+                          <TableHead key={t}>{t}</TableHead>
+                        ),
+                      )}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(() => {
+                      const mine =
+                        user.role === 'student'
+                          ? rank.rows.find((r) => r.id === user.id)
+                          : null;
+                      const ordered = mine
+                        ? [mine, ...rank.rows.filter((r) => r.id !== mine.id)]
+                        : rank.rows;
+                      return ordered.map((r) => (
+                        <TableRow
+                          key={r.id}
+                          className={r.id === user.id ? 'rank-me' : ''}
+                        >
+                          <TableCell>{r.rank}</TableCell>
+                          <TableCell>
+                            <span className={`tier-badge tier-${r.tier}`}>
+                              {r.tier}
+                            </span>{'★'.repeat(r.starsInTier)}
+                          </TableCell>
+                          <TableCell>{r.id}</TableCell>
+                          <TableCell>{r.name}</TableCell>
+                          <TableCell>{r.wins}</TableCell>
+                          <TableCell>{r.losses}</TableCell>
+                          <TableCell>{r.stars} 星</TableCell>
+                        </TableRow>
+                      ));
+                    })()}
+                  </TableBody>
+                </Table>
+              ) : null}
+              {rank && !rank.rows.length && (
+                <p className="empty-state">这个班级还没有学生账号。</p>
+              )}
+              {user.role === 'teacher' && arenaLog && (
+                <details className="arena-log">
+                  <summary>
+                    排位对局存档（最近 {arenaLog.matches.length} 场，题目与代码均已入库）
+                  </summary>
+                  <ul>
+                    {arenaLog.matches.map((m) => (
+                      <li key={m.id}>
+                        {new Date(m.created).toLocaleString()} · {m.user_a} vs{' '}
+                        {m.ai ? 'AI 对手' : m.user_b} · 题目 #{m.question_id} ·{' '}
+                        {m.status === 'over'
+                          ? m.winner
+                            ? `胜者 ${m.winner}`
+                            : '平局/无人过关'
+                          : '进行中'}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </section>
+          </TabsContent>
+          {user.role === 'student' && (
+            <TabsContent value="arena">
+              <section className="content-panel">
+                <h2>排位赛</h2>
+                {arena && (
+                  <p className="arena-rank-current">
+                    我现在的实力：
+                    <span className={`tier-badge tier-${arena.rank.tier}`}>
+                      {arena.rank.tier}
+                    </span>
+                    {'★'.repeat(arena.rank.starsInTier)}（累计 {arena.rank.stars} 星 ·{' '}
+                    {arena.rank.wins} 胜 {arena.rank.losses} 负）
+                  </p>
+                )}
+                <p className="muted">
+                  题目范围＝AI工作台里设置的“已学知识点”（未设置时默认到“输入输出与运算符”“运算与表达式”）；同一时刻匹配的人超过
+                  2 人时配实力最接近的两人，一人时约 20 秒后派同段位 AI 对手。代码通过全部测试用例，或比对手通过比例高，就获胜（+1
+                  星），没过只算输、不扣星。题目和你的代码都会保存（“提交代码”里显示为“排位赛 · 题目名”）。
+                </p>
+                {!arena?.match && (
+                  <Button onClick={() => void act(joinArena)} disabled={arenaBusy || sending}>
+                    参加排位赛
+                  </Button>
+                )}
+                {arena?.match?.status === 'wait' && (
+                  <div className="notice banner">
+                    正在匹配对手……已等 {Math.floor((arena.match.waited || 0) / 1000)}
+                    秒，约 20 秒内没人入池就自动派同段位 AI 对手
+                    <Button variant="outline" disabled={arenaBusy} onClick={() => void act(leaveArena)}>
+                      取消匹配
+                    </Button>
+                  </div>
+                )}
+                {arena?.match && arena.match.status !== 'wait' && (
+                  <div className="arena-board">
+                    <div className="arena-question">
+                      <h3>
+                        {arena.match.question.title}{' '}
+                        <span className="arena-tag">{arena.match.question.topic}</span>
+                        <span className="arena-tag">难度 {arena.match.question.level}</span>
+                        <span className="arena-tag">
+                          {arena.match.question.source === 'ai' ? 'AI 出题' : '题库'}
+                        </span>
+                        <span className="arena-tag">对手：{arena.match.opponent.name}</span>
+                      </h3>
+                      <MessageText text={arena.match.question.description} />
+                      <pre>
+                        <code>{`输入例：${arena.match.question.stdin_example}\n输出例：${arena.match.question.expected}`}</code>
+                      </pre>
+                    </div>
+                    {!arena.match.myAnswer && arena.match.status === 'play' && (
+                      <>
+                        <Textarea
+                          aria-label="对战代码"
+                          rows={12}
+                          value={arenaCode}
+                          onChange={(e) => setArenaCode(e.target.value)}
+                          maxLength={20000}
+                          disabled={arenaBusy}
+                        />
+                        <Button onClick={() => void act(submitArena)} disabled={arenaBusy || !arenaCode.trim()}>
+                          提交代码判定
+                        </Button>
+                      </>
+                    )}
+                    {arena.match.myAnswer && (
+                      <p>
+                        你的提交已判定：{arena.match.myAnswer.passed}/{arena.match.myAnswer.total} 通过。
+                      </p>
+                    )}
+                    {arena.match.result?.pending && (
+                      <div className="notice banner">对手提交后自动公布结果，稍后刷新本页即可。</div>
+                    )}
+                    {arena.match.judge && (
+                      <div className="arena-judge">
+                        <p>
+                          <b>{arena.match.judge.message}</b>（{arena.match.judge.stage}）
+                        </p>
+                        <ul className="arena-tests">
+                          {arena.match.judge.detail.map((t, i) => (
+                            <li key={i} className={t.ok ? 'pass' : 'fail'}>
+                              输入「{t.in}」→ 期望「{t.out}」
+                              {t.ok
+                                ? ' ✓'
+                                : ` ✗ ${t.note || ''}${t.actual ? `（你的输出：${t.actual}）` : ''}`}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {arena.match.result?.finished && (
+                      <div
+                        className={
+                          arena.match.result.win
+                            ? 'arena-outcome win'
+                            : 'arena-outcome lose'
+                        }
+                      >
+                        <p>
+                          <b>
+                            {arena.match.result.win
+                              ? '胜利！+1 星'
+                              : '未获胜（不扣星）'}
+                          </b>
+                          {arena.match.result.text}
+                        </p>
+                        {arena.match.result.star && (
+                          <p>
+                            当前实力：
+                            <span
+                              className={`tier-badge tier-${arena.match.result.star.tier}`}
+                            >
+                              {arena.match.result.star.tier}
+                            </span>
+                            {'★'.repeat(arena.match.result.star.starsInTier)}（累计{' '}
+                            {arena.match.result.star.stars} 星）
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {arena.match.result?.opponentAnswer ? (
+                      <details>
+                        <summary>查看对手提交的代码</summary>
+                        <pre>
+                          <code>{arena.match.result.opponentAnswer}</code>
+                        </pre>
+                      </details>
+                    ) : null}
+                    {arena.match.status === 'over' && (
+                      <Button onClick={() => void act(joinArena)} disabled={arenaBusy}>
+                        再来一局
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </section>
+            </TabsContent>
+          )}
           <TabsContent value="teacher">
             <section className="content-panel">
               <div className="section-heading">

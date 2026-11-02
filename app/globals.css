@@ -1248,3 +1248,107 @@ td {
   font-size: 0.85rem;
   color: #467198;
 }
+
+/* 段位排名与排位赛 */
+.tier-badge {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #fff;
+  background: #8a8f98;
+  margin: 0 4px 0 0;
+}
+.tier-青铜 {
+  background: #8d5a2b;
+}
+.tier-白银 {
+  background: #7f8c99;
+}
+.tier-铂金 {
+  background: #3f8f6f;
+}
+.tier-钻石 {
+  background: #3f6fd1;
+}
+.tier-王者 {
+  background: #b8860b;
+}
+.rank-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin: 12px 0;
+  font-size: 0.9rem;
+}
+.rank-me {
+  background: #eef4fa;
+}
+.arena-rank-current {
+  font-size: 1.05rem;
+  margin: 10px 0;
+}
+.arena-board {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+}
+.arena-question {
+  border: 1px solid #d7e1ea;
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: #f8fbfd;
+}
+.arena-question h3 {
+  margin: 0 0 8px;
+}
+.arena-tag {
+  display: inline-block;
+  background: #e5edf5;
+  color: #467198;
+  border-radius: 6px;
+  padding: 1px 8px;
+  font-size: 0.75rem;
+  font-weight: 400;
+  margin-left: 6px;
+}
+.arena-judge {
+  border: 1px solid #d7e1ea;
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+.arena-tests {
+  margin: 6px 0 0 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 0.9rem;
+}
+.arena-tests .pass {
+  color: #237a4b;
+}
+.arena-tests .fail {
+  color: #a13e3e;
+}
+.arena-outcome {
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+.arena-outcome.win {
+  background: #e9f6ee;
+  border: 1px solid #237a4b;
+}
+.arena-outcome.lose {
+  background: #fdf0f0;
+  border: 1px solid #b56060;
+}
+.arena-log {
+  margin-top: 16px;
+  font-size: 0.9rem;
+}
+.arena-log ul {
+  margin: 8px 0 0 18px;
+  display: grid;
+  gap: 4px;
+}

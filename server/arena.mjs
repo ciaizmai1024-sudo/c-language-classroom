@@ -1,0 +1,743 @@
+// 段位排名与排位赛。
+// 段位沿用王者荣耀的五档（本项目按用户要求取五档）：青铜/白银/铂金/钻石/王者，
+// 每档 1–5 星，共 25 级，对应 C 语言考纲知识点掌握程度：
+//   青铜=输入输出与运算符 · 白银=运算与表达式 · 铂金=选择结构 · 钻石=循环结构、数组 · 王者=函数与综合
+// 星级来源：初始星位由网站使用量折算（练习判对、提交代码、对话、错题、在线运行），
+// 只升不降；排位赛胜利再 +1 星，失败不扣星。
+// 排位赛：AI 优先出题（生成的题必须通过服务端编译验证，否则退回内置编程题库），
+// 题目难度不超过“已学知识点”（knowledge 表；为空时默认到“运算与表达式”）。
+// 匹配：同时有人在排队时配实力最接近的两人；没人则 20 秒后派同段位 AI 对手。
+// 判题：真实编译 + 按测试用例运行比对（数字按 1e-4 容差），题目与学生答案全部入库。
+import { spawn } from 'node:child_process';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join as pathJoin } from 'node:path';
+import { all, get, run } from './db.mjs';
+import { topics } from './questions.mjs';
+import { complete, knowledgeState, DEFAULT_COURSE } from './workbench.mjs';
+
+export const TIERS = ['青铜', '白银', '铂金', '钻石', '王者'];
+export const TIER_SCOPE = [
+  '输入输出与运算符',
+  '运算与表达式',
+  '选择结构',
+  '循环结构 · 数组',
+  '函数与综合应用',
+];
+export const MAX_STARS = 25;
+const CC = process.env.CC || 'cc';
+const COMPILE_TIMEOUT_MS = Number(process.env.COMPILE_TIMEOUT_MS || 8000);
+const RUN_TIMEOUT_MS = Number(process.env.RUN_TIMEOUT_MS || 3000);
+const WAIT_MS = Number(process.env.ARENA_WAIT_MS || 20000);
+const PAIR_WINDOW_MS = 5 * 60000;
+const FINALIZE_AFTER_MS = 30 * 60000;
+
+function bad(status, message) {
+  return Object.assign(Error(message), { status });
+}
+export function tierOf(stars) {
+  const s = Math.min(MAX_STARS, Math.max(1, stars));
+  const t = Math.floor((s - 1) / 5);
+  return {
+    tier: TIERS[t],
+    starsInTier: ((s - 1) % 5) + 1,
+    scope: TIER_SCOPE[t],
+  };
+}
+
+// ---------- 编译运行（判题管线，独立于 index.mjs） ----------
+
+function exec(cmd, args, { cwd, input = '', timeout = 5000 }) {
+  return new Promise((done) => {
+    let child;
+    try {
+      child = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e) {
+      return done({ exit: -1, stdout: '', stderr: e.message, timedOut: false });
+    }
+    let stdout = '',
+      stderr = '',
+      timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeout);
+    child.stdout.on('data', (d) => {
+      if (stdout.length < 20000) stdout += d;
+    });
+    child.stderr.on('data', (d) => {
+      if (stderr.length < 4000) stderr += d;
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      done({ exit: -1, stdout: '', stderr: e.message, timedOut: false });
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      done({ exit: signal ? -1 : code, stdout, stderr, timedOut });
+    });
+  });
+}
+function normalizeLine(line) {
+  return line.replace(/\s+$/, '').trim();
+}
+function lineAccepted(a, b) {
+  const at = a.split(/\s+/).filter(Boolean),
+    bt = b.split(/\s+/).filter(Boolean);
+  if (at.length !== bt.length) return false;
+  return at.every((token, i) => {
+    const x = Number(token),
+      y = Number(bt[i]);
+    if (Number.isFinite(x) && Number.isFinite(y)) return Math.abs(x - y) < 1e-4;
+    return token === bt[i];
+  });
+}
+function outputAccepted(actual, expected) {
+  const a = actual.split('\n').map(normalizeLine).filter(Boolean),
+    b = expected.split('\n').map(normalizeLine).filter(Boolean);
+  return a.length === b.length && a.every((line, i) => lineAccepted(line, b[i]));
+}
+async function judge(question, code) {
+  const tests = JSON.parse(question.tests);
+  const dir = await mkdtemp(pathJoin(tmpdir(), 'classroom-arena-'));
+  try {
+    await writeFile(pathJoin(dir, 'main.c'), code);
+    const compiled = await exec(
+      CC,
+      ['-std=c11', '-Wall', 'main.c', '-o', 'prog', '-lm'],
+      { cwd: dir, timeout: COMPILE_TIMEOUT_MS },
+    );
+    if (compiled.exit !== 0)
+      return {
+        passed: 0,
+        total: tests.length,
+        stage: '编译',
+        message: `代码没有通过编译：${(compiled.stderr || '编译失败').split('\n').slice(0, 4).join(' ')}`.slice(0, 900),
+        detail: tests.map((t) => ({ in: t.in, out: t.out, ok: false })),
+      };
+    let passed = 0;
+    const detail = [];
+    for (const t of tests) {
+      const ran = await exec('./prog', [], {
+        cwd: dir,
+        input: t.in,
+        timeout: RUN_TIMEOUT_MS,
+      });
+      const ok = ran.exit === 0 && !ran.timedOut && outputAccepted(ran.stdout, t.out);
+      if (ok) passed++;
+      detail.push({
+        in: t.in,
+        out: t.out,
+        ok,
+        actual: normalizeOut(ran.stdout),
+        note: ran.timedOut
+          ? '程序超时或被卡住（可能在等输入）'
+          : ran.exit !== 0
+            ? `程序异常退出（退出码 ${ran.exit}）`
+            : ok
+              ? ''
+              : '输出与期望不一致',
+      });
+    }
+    return {
+      passed,
+      total: tests.length,
+      stage: '运行',
+      message:
+        passed === tests.length
+          ? '所有测试用例都通过。'
+          : `通过 ${passed}/${tests.length} 个测试用例。`,
+      detail,
+    };
+  } finally {
+    rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+function normalizeOut(s) {
+  return s
+    .split('\n')
+    .map(normalizeLine)
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 600);
+}
+
+// ---------- 星位与排行榜 ----------
+
+function countOf(sql, ...args) {
+  return get(sql, ...args)?.n || 0;
+}
+function baselineStars(userId) {
+  const practice = Math.min(
+    40,
+    countOf(
+      'SELECT COALESCE(SUM(level),0) n FROM attempts WHERE user_id=? AND correct=1',
+      userId,
+    ),
+  );
+  const points =
+    practice +
+    Math.min(24, countOf('SELECT COUNT(*) n FROM submissions WHERE user_id=?', userId) * 2) +
+    Math.min(12, countOf('SELECT COUNT(*) n FROM conversations WHERE user_id=?', userId) * 2) +
+    Math.min(8, countOf('SELECT COUNT(*) n FROM mistakes WHERE user_id=?', userId) * 2) +
+    Math.min(8, countOf('SELECT COUNT(*) n FROM run_logs WHERE user_id=? AND ok=1', userId)) +
+    Math.min(20, countOf('SELECT wins n FROM arena_ranks WHERE user_id=?', userId) * 4);
+  return Math.min(MAX_STARS, 1 + Math.floor(points / 5));
+}
+function rankRow(user) {
+  const stored = get(
+    'SELECT stars, wins, losses FROM arena_ranks WHERE user_id=?',
+    user.id,
+  );
+  const stars = Math.max(stored?.stars || 1, baselineStars(user.id));
+  if (!stored)
+    run(
+      'INSERT INTO arena_ranks(user_id,stars,wins,losses,updated) VALUES(?,?,?,?,?)',
+      user.id,
+      stars,
+      0,
+      0,
+      Date.now(),
+    );
+  else if (stars > stored.stars)
+    run(
+      'UPDATE arena_ranks SET stars=?, updated=? WHERE user_id=?',
+      stars,
+      Date.now(),
+      user.id,
+    );
+  const now = get('SELECT stars, wins, losses FROM arena_ranks WHERE user_id=?', user.id);
+  return { stars: now.stars, wins: now.wins, losses: now.losses };
+}
+export function summary(user) {
+  const row = rankRow(user);
+  return { ...row, ...tierOf(row.stars) };
+}
+export function ranking(cls) {
+  const students = cls
+    ? all(
+        "SELECT id,name,class FROM users WHERE role='student' AND class=? ORDER BY id",
+        cls,
+      )
+    : all("SELECT id,name,class FROM users WHERE role='student' ORDER BY id");
+  const rows = students.map((s) => {
+    const r = rankRow(s);
+    return { id: s.id, name: s.name, class: s.class, ...r, ...tierOf(r.stars) };
+  });
+  rows.sort(
+    (a, b) =>
+      b.stars - a.stars ||
+      b.wins - a.wins ||
+      a.name.localeCompare(b.name, 'zh'),
+  );
+  return rows.map((r, i) => ({ ...r, rank: i + 1 }));
+}
+
+// ---------- 题目：已学知识点范围、AI 出题 + 题库兜底 ----------
+
+export function learnedTopics(cls, course) {
+  const learned = knowledgeState(cls, course).filter((i) => i.learned).map((i) => i.topic);
+  return learned.length ? learned : topics.slice(0, 2);
+}
+const BANK = [
+  {
+    topic: '输入输出与运算符',
+    level: 1,
+    title: '两数之和',
+    description:
+      '从键盘读入两个 int 整数（一行，中间一个空格），输出它们的和（单独一行整数）。',
+    tests: [
+      { in: '3 5', out: '8' },
+      { in: '-7 12', out: '5' },
+      { in: '0 0', out: '0' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d\\n",a+b);return 0;}',
+  },
+  {
+    topic: '输入输出与运算符',
+    level: 1,
+    title: '长方形面积',
+    description:
+      '从键盘读入长方形的长和宽（一行两个 int，空格分隔），输出面积（单独一行整数）。',
+    tests: [
+      { in: '3 4', out: '12' },
+      { in: '10 2', out: '20' },
+      { in: '7 0', out: '0' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d\\n",a*b);return 0;}',
+  },
+  {
+    topic: '运算与表达式',
+    level: 1,
+    title: '整商与余数',
+    description:
+      '从键盘读入两个正整数 a、b（一行，空格分隔），一行输出 a/b 的整商和 a%b 的余数，中间一个空格。',
+    tests: [
+      { in: '26 8', out: '3 2' },
+      { in: '20 7', out: '2 6' },
+      { in: '9 3', out: '3 0' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d\\n",a/b,a%b);return 0;}',
+  },
+  {
+    topic: '运算与表达式',
+    level: 2,
+    title: '除以 8 的浮点结果',
+    description:
+      '从键盘读入一个 int 整数 n，输出 n/8.0 的值（用默认 %f 格式，单独一行；判对按数值容差）。',
+    tests: [
+      { in: '26', out: '3.250000' },
+      { in: '8', out: '1.000000' },
+      { in: '0', out: '0.000000' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int n;scanf("%d",&n);printf("%f\\n",n/8.0);return 0;}',
+  },
+  {
+    topic: '运算与表达式',
+    level: 2,
+    title: '秒数换算',
+    description:
+      '从键盘读入总秒数 t（int），一行按顺序输出 时、分、秒 三个整数，中间空格分隔（用 / 和 % 表达式完成）。',
+    tests: [
+      { in: '3671', out: '1 1 11' },
+      { in: '0', out: '0 0 0' },
+      { in: '61', out: '0 1 1' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int t;scanf("%d",&t);printf("%d %d %d\\n",t/3600,t%3600/60,t%60);return 0;}',
+  },
+  {
+    topic: '运算与表达式',
+    level: 2,
+    title: '小写字母转大写',
+    description:
+      '从键盘读入一个小写字母（char），输出它的大写形式（单独一行；用字符参与算术的知识点完成，例如减 32）。',
+    tests: [
+      { in: 'k', out: 'K' },
+      { in: 'a', out: 'A' },
+      { in: 'z', out: 'Z' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){char c;scanf("%c",&c);printf("%c\\n",c-32);return 0;}',
+  },
+  {
+    topic: '运算与表达式',
+    level: 2,
+    title: '三个数取最大（条件表达式）',
+    description:
+      '从键盘读入三个 int（一行，空格分隔），输出最大值（单独一行）。只能用条件表达式 ? : 或关系表达式，不用 if。',
+    tests: [
+      { in: '1 5 3', out: '5' },
+      { in: '9 2 9', out: '9' },
+      { in: '-4 -1 -9', out: '-1' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b,c,m;scanf("%d %d %d",&a,&b,&c);m=(a>b?a:b)>c?(a>b?a:b):c;printf("%d\\n",m);return 0;}',
+  },
+  {
+    topic: '运算与表达式',
+    level: 1,
+    title: '四则运算一行输出',
+    description:
+      '从键盘读入两个 int a、b（一行，空格分隔，b 不为 0），一行依次输出 a+b、a-b、a*b、a/b（整商），空格分隔。',
+    tests: [
+      { in: '9 4', out: '13 5 36 2' },
+      { in: '10 5', out: '15 5 50 2' },
+      { in: '-3 2', out: '-1 -5 -6 -1' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d %d %d\\n",a+b,a-b,a*b,a/b);return 0;}',
+  },
+  {
+    topic: '选择结构',
+    level: 2,
+    title: '奇偶判断',
+    description: '读入一个 int，是偶数输出 even，是奇数输出 odd（单独一行）。',
+    tests: [
+      { in: '6', out: 'even' },
+      { in: '7', out: 'odd' },
+      { in: '-3', out: 'odd' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int n;scanf("%d",&n);if(n%2==0)printf("even\\n");else printf("odd\\n");return 0;}',
+  },
+  {
+    topic: '循环结构',
+    level: 2,
+    title: '累加 1 到 n',
+    description: '读入一个 int n（1≤n≤100），输出 1+2+…+n 的值（单独一行）。',
+    tests: [
+      { in: '4', out: '10' },
+      { in: '1', out: '1' },
+      { in: '100', out: '5050' },
+    ],
+    answer:
+      '#include <stdio.h>\nint main(void){int n,s=0,i;scanf("%d",&n);for(i=1;i<=n;i++)s+=i;printf("%d\\n",s);return 0;}',
+  },
+];
+function bankQuestion(learned) {
+  const pool = BANK.filter((t) => learned.includes(t.topic));
+  const use = pool.length ? pool : BANK.slice(0, 3);
+  return use[Math.floor(Math.random() * use.length)];
+}
+function allowedText(learned) {
+  const parts = [];
+  if (!learned.includes('选择结构')) parts.push('禁止 if / switch（条件表达式 ? : 可以用）');
+  if (!learned.includes('循环结构')) parts.push('禁止 for / while / do');
+  if (!learned.includes('数组')) parts.push('禁止数组');
+  if (!learned.includes('函数')) parts.push('禁止自定义函数（只用 main）');
+  return `只考这些知识点：${learned.join('、')}。${parts.join('；')}。`;
+}
+async function makeQuestion(user, cls, course, ctx, stars) {
+  const learned = learnedTopics(cls, course);
+  let picked = null;
+  if (ctx.modelConfig().model)
+    try {
+      const out = await complete(
+        ctx,
+        [
+          {
+            role: 'system',
+            content:
+              '你是 C 语言教师，出编程填空题（学生要写完整小程序）。只输出一个 JSON 对象，不要代码块、不要解释。',
+          },
+          {
+            role: 'user',
+            content: `出一道排位赛编程题：从键盘输入、用 printf 输出一个结果。${allowedText(learned)}
+难度：${stars <= 10 ? '入门（单行表达式）' : stars <= 18 ? '进阶（多个表达式组合）' : '综合'}。
+JSON 格式：{"title":"题目名","description":"题面(含输入格式、输出格式，说明 scanf 分隔方式)","tests":[{"in":"样例输入","out":"样例输出"},{"in":"第二个输入","out":"第二个输出"},{"in":"第三个输入","out":"第三个输出"}],"answer":"能通过全部测试的完整C代码(含 main、stdio.h)"}`,
+          },
+        ],
+        { maxTokens: 1400, temperature: 0.6 },
+      );
+      const start = out.indexOf('{'),
+        end = out.lastIndexOf('}');
+      const q = start >= 0 && end > start ? JSON.parse(out.slice(start, end + 1)) : null;
+      const tests = Array.isArray(q?.tests)
+        ? q.tests
+            .filter(
+              (t) =>
+                typeof t?.in === 'string' &&
+                typeof t?.out === 'string' &&
+                t.in.length < 500 &&
+                t.out.length < 500 &&
+                t.out.trim(),
+            )
+            .slice(0, 3)
+        : [];
+      if (q?.title && q.description && tests.length >= 2 && typeof q.answer === 'string' && q.answer.length < 4000) {
+        const check = await judge(
+          { tests: JSON.stringify(tests) },
+          q.answer,
+        );
+        // AI 生成的题只有“参考答案确实能通过全部测试”才可用，否则退回题库。
+        if (check.passed === tests.length)
+          picked = {
+            topic: learned[learned.length - 1],
+            level: stars <= 10 ? 1 : 2,
+            title: String(q.title).slice(0, 60),
+            description: String(q.description).slice(0, 1200),
+            tests,
+            answer: q.answer,
+            source: 'ai',
+          };
+      }
+    } catch {}
+  if (!picked) {
+    const t = bankQuestion(learned);
+    picked = {
+      topic: t.topic,
+      level: t.level,
+      title: t.title,
+      description: t.description,
+      tests: t.tests,
+      answer: t.answer,
+      source: 'bank',
+    };
+  }
+  run(
+    'INSERT INTO arena_questions(class,course,topic,level,title,description,stdin_example,expected,tests,answer,source,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+    cls,
+    course,
+    picked.topic,
+    picked.level,
+    picked.title,
+    picked.description,
+    picked.tests[0].in,
+    picked.tests[0].out,
+    JSON.stringify(picked.tests),
+    picked.answer,
+    picked.source,
+    Date.now(),
+  );
+  return get('SELECT * FROM arena_questions WHERE id=last_insert_rowid()');
+}
+function viewOf(q) {
+  return {
+    id: q.id,
+    topic: q.topic,
+    level: q.level,
+    title: q.title,
+    description: q.description,
+    stdin_example: q.stdin_example,
+    expected: q.expected,
+    source: q.source,
+  };
+}
+
+// ---------- 匹配、对战与判局 ----------
+
+function myOpenMatch(userId) {
+  return get(
+    "SELECT * FROM arena_matches WHERE (user_a=? OR user_b=?) AND status<>'over' ORDER BY id DESC LIMIT 1",
+    userId,
+    userId,
+  );
+}
+function opponentName(m, userId) {
+  if (m.ai) {
+    const me = get('SELECT stars FROM arena_ranks WHERE user_id=?', userId);
+    return `AI对手 · ${tierOf(me?.stars || 1).tier}`;
+  }
+  const other = m.user_a === userId ? m.user_b : m.user_a;
+  return get('SELECT name FROM users WHERE id=?', other)?.name || '对手';
+}
+function payload(m, user) {
+  const q = get('SELECT * FROM arena_questions WHERE id=?', m.question_id);
+  const mine = get(
+    'SELECT passed, total, code, created FROM arena_answers WHERE match_id=? AND user_id=?',
+    m.id,
+    user.id,
+  );
+  const other = m.user_a === user.id ? m.user_b : m.user_a;
+  const theirs = other
+    ? get(
+        'SELECT passed, total, code FROM arena_answers WHERE match_id=? AND user_id=?',
+        m.id,
+        other,
+      )
+    : null;
+  const done = m.status === 'over';
+  return {
+    id: m.id,
+    status: m.status,
+    ai: !!m.ai,
+    waited: m.status === 'wait' ? Date.now() - m.created : 0,
+    question: viewOf(q),
+    opponent: { name: opponentName(m, user.id), ai: !!m.ai },
+    result: done
+      ? {
+          finished: true,
+          win: m.winner === user.id,
+          text: m.result,
+          star: summary(user),
+          opponentAnswer: theirs?.code || (m.ai ? q.answer : ''),
+          opponentPassed: theirs ? `${theirs.passed}/${theirs.total}` : m.ai ? 'AI 全部通过' : '',
+        }
+      : mine
+        ? {
+            finished: false,
+            pending: true,
+            text: '你的代码已判定，等待对手提交后公布结果。',
+          }
+        : null,
+    myAnswer: mine
+      ? { passed: mine.passed, total: mine.total, code: mine.code }
+      : null,
+  };
+}
+export async function join(user, ctx) {
+  if (user.role !== 'student') throw bad(403, '只有学生账号可以参加排位赛。');
+  const me = get('SELECT id,name,class FROM users WHERE id=?', user.id);
+  const open = myOpenMatch(user.id);
+  if (open) return payload(open, user);
+  const myStars = rankRow(me).stars;
+  const course = DEFAULT_COURSE;
+  const candidates = all(
+    `SELECT m.* FROM arena_matches m
+     JOIN users u ON u.id=m.user_a
+     LEFT JOIN arena_ranks r ON r.user_id=m.user_a
+     WHERE m.status='wait' AND m.user_a<>? AND u.class=? AND u.role='student'
+       AND m.created>?
+     ORDER BY ABS(COALESCE(r.stars,1)-?) ASC, m.created ASC LIMIT 1`,
+    user.id,
+    me.class,
+    Date.now() - PAIR_WINDOW_MS,
+    myStars,
+  );
+  if (candidates.length) {
+    const m = candidates[0];
+    run(
+      "UPDATE arena_matches SET user_b=?, status='play' WHERE id=?",
+      user.id,
+      m.id,
+    );
+    return payload(get('SELECT * FROM arena_matches WHERE id=?', m.id), user);
+  }
+  const q = await makeQuestion(me, me.class, course, ctx, myStars);
+  run(
+    'INSERT INTO arena_matches(class,user_a,user_b,ai,question_id,status,created) VALUES(?,?,?,?,?,?,?)',
+    me.class,
+    user.id,
+    '',
+    0,
+    q.id,
+    'wait',
+    Date.now(),
+  );
+  return payload(get('SELECT * FROM arena_matches WHERE id=last_insert_rowid()'), user);
+}
+export async function status(user) {
+  const m = myOpenMatch(user.id);
+  if (!m) return { match: null };
+  if (m.status === 'wait') {
+    if (Date.now() - m.created >= WAIT_MS) {
+      run(
+        "UPDATE arena_matches SET ai=1, user_b='', status='play' WHERE id=?",
+        m.id,
+      );
+      return { match: payload(get('SELECT * FROM arena_matches WHERE id=?', m.id), user) };
+    }
+    return { match: payload(m, user) };
+  }
+  // 人机/人盯人超时判局：一方已提交、另一方超时未提交时收尾。
+  if (
+    m.status === 'play' &&
+    Date.now() - m.created >= FINALIZE_AFTER_MS
+  )
+    return { match: payload(finalizeTimeout(m), user) };
+  return { match: payload(m, user) };
+}
+function finalizeTimeout(m) {
+  const answers = all(
+    'SELECT user_id, passed FROM arena_answers WHERE match_id=?',
+    m.id,
+  );
+  if (answers.length === 1) {
+    const a = answers[0];
+    decide(m, a.user_id, a.passed > 0 ? a.user_id : '', '超过 30 分钟对手未提交');
+  } else if (answers.length === 0) {
+    run("UPDATE arena_matches SET status='over', ended=?, result=? WHERE id=?", Date.now(), '双方未提交代码，本场不计。', m.id);
+  }
+  return get('SELECT * FROM arena_matches WHERE id=?', m.id);
+}
+function decide(m, winnerId, note, countLoss = true) {
+  const resultText = note;
+  run(
+    "UPDATE arena_matches SET status='over', ended=?, winner=?, result=? WHERE id=?",
+    Date.now(),
+    winnerId,
+    resultText,
+    m.id,
+  );
+  const players = [m.user_a, m.user_b].filter(Boolean);
+  for (const p of players) {
+    if (p === winnerId)
+      run(
+        `UPDATE arena_ranks SET wins=wins+1, stars=MIN(?, stars+1), updated=? WHERE user_id=?`,
+        MAX_STARS,
+        Date.now(),
+        p,
+      );
+    else if (countLoss)
+      run('UPDATE arena_ranks SET losses=losses+1, updated=? WHERE user_id=?', Date.now(), p);
+  }
+}
+export async function answer(user, data) {
+  const code = typeof data.code === 'string' ? data.code.trim() : '';
+  if (!code) throw bad(400, '请先粘贴代码，再提交判定。');
+  if (code.length > 20000) throw bad(400, '代码请控制在 20000 字以内。');
+  const m = myOpenMatch(user.id);
+  if (!m || m.status === 'wait')
+    throw bad(409, '还没有开始的一场排位赛，请先点击“参加排位赛”。');
+  if (Number(data.matchId) !== m.id)
+    throw bad(409, '这场对局已经结束或不属于你，请刷新状态。');
+  if (
+    get('SELECT id FROM arena_answers WHERE match_id=? AND user_id=?', m.id, user.id)
+  )
+    throw bad(409, '你这局已经交过代码了，结果已按第一次提交判定。');
+  const q = get('SELECT * FROM arena_questions WHERE id=?', m.question_id);
+  const judged = await judge(q, code);
+  run(
+    'INSERT INTO arena_answers(match_id,user_id,code,passed,total,created) VALUES(?,?,?,?,?,?)',
+    m.id,
+    user.id,
+    code,
+    judged.passed,
+    judged.total,
+    Date.now(),
+  );
+  run(
+    "INSERT INTO submissions(user_id,name,title,code,created) VALUES(?,?,?,?,?)",
+    user.id,
+    user.name,
+    `排位赛 · ${q.title}`,
+    code,
+    Date.now(),
+  );
+  let doneNow = null;
+  if (m.ai) {
+    const win = judged.passed === judged.total;
+    decide(m, win ? user.id : '', win ? '代码全部测试通过，战胜 AI 对手 +1 星。' : '未通过全部测试，本局判负（不扣星）。');
+    doneNow = get('SELECT * FROM arena_matches WHERE id=?', m.id);
+  } else {
+    const other = m.user_a === user.id ? m.user_b : m.user_a;
+    const theirs = get(
+      'SELECT passed, total FROM arena_answers WHERE match_id=? AND user_id=?',
+      m.id,
+      other,
+    );
+    if (theirs) {
+      let winnerId = '';
+      let note = '';
+      let noContest = false;
+      const rateSelf = judged.passed / Math.max(1, judged.total),
+        rateOther = theirs.passed / Math.max(1, theirs.total);
+      if (rateOther > rateSelf) {
+        winnerId = other;
+        note = '对手通过的测试比例更高。';
+      } else if (rateSelf > rateOther) {
+        winnerId = user.id;
+        note = '你通过的测试比例更高。';
+      } else if (judged.passed === 0) {
+        note = '双方都没有通过测试，本局不计胜负（也不计失败）。';
+        noContest = true;
+      } else {
+        const mineTs = get(
+          'SELECT created FROM arena_answers WHERE match_id=? AND user_id=?',
+          m.id,
+          user.id,
+        ).created;
+        const otherTs = get(
+          'SELECT created FROM arena_answers WHERE match_id=? AND user_id=?',
+          m.id,
+          other,
+        ).created;
+        winnerId = mineTs <= otherTs ? user.id : other;
+        note = '测试比例相同，先通过者获胜。';
+      }
+      decide(m, winnerId, note, !noContest);
+      doneNow = get('SELECT * FROM arena_matches WHERE id=?', m.id);
+    }
+  }
+  const view = payload(doneNow || m, user);
+  view.judge = {
+    passed: judged.passed,
+    total: judged.total,
+    stage: judged.stage,
+    message: judged.message,
+    detail: judged.detail,
+  };
+  return view;
+}
+export function leave(user) {
+  const m = myOpenMatch(user.id);
+  if (m && m.status === 'wait') run('DELETE FROM arena_matches WHERE id=?', m.id);
+  return { left: !!m && m.status === 'wait' };
+}

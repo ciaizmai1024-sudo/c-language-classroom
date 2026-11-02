@@ -24,6 +24,11 @@ CREATE INDEX IF NOT EXISTS run_logs_user_created ON run_logs(user_id, created);
 CREATE TABLE IF NOT EXISTS knowledge (class TEXT NOT NULL, course TEXT NOT NULL, topic TEXT NOT NULL, learned INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY (class, course, topic));
 CREATE TABLE IF NOT EXISTS workbench (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS workbench_user_created ON workbench(user_id, created);
+CREATE TABLE IF NOT EXISTS arena_ranks (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, stars INTEGER NOT NULL DEFAULT 1, wins INTEGER NOT NULL DEFAULT 0, losses INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS arena_questions (id INTEGER PRIMARY KEY, class TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL, level INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, stdin_example TEXT NOT NULL DEFAULT '', expected TEXT NOT NULL DEFAULT '', tests TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', source TEXT NOT NULL CHECK(source IN ('ai','bank')), created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS arena_matches (id INTEGER PRIMARY KEY, class TEXT NOT NULL DEFAULT '', user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, user_b TEXT NOT NULL DEFAULT '', ai INTEGER NOT NULL DEFAULT 0, question_id INTEGER NOT NULL REFERENCES arena_questions(id), status TEXT NOT NULL DEFAULT 'wait' CHECK(status IN ('wait','play','over')), winner TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS arena_answers (id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES arena_matches(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, code TEXT NOT NULL, passed INTEGER NOT NULL, total INTEGER NOT NULL, created INTEGER NOT NULL, UNIQUE (match_id, user_id));
+CREATE INDEX IF NOT EXISTS arena_matches_status_created ON arena_matches(status, created);
 `);
 // 迁移：学生账号补充班级字段，并把在校学生统一归入默认班级。
 if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'class'))

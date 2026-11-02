@@ -24,6 +24,7 @@ import {
 } from './db.mjs';
 import { topics, questions, levelFor, answerAccepted } from './questions.mjs';
 import * as workbench from './workbench.mjs';
+import * as arena from './arena.mjs';
 const PORT = Number(process.env.PORT || 3000),
   HOST = process.env.HOST || '0.0.0.0';
 const ENV_BASE = (
@@ -1535,6 +1536,63 @@ export const server = http.createServer(async (req, res) => {
             headers,
           }),
         );
+      }
+      if (path === '/api/teacher/arena' && req.method === 'GET') {
+        if (user.role !== 'teacher') throw error(403, '此页面仅供教师使用。');
+        return json(res, {
+          questions: all(
+            'SELECT id,class,topic,level,title,description,source,answer,created FROM arena_questions ORDER BY id DESC LIMIT 100',
+          ),
+          matches: all(
+            'SELECT id,class,user_a,user_b,ai,question_id,status,winner,result,created,ended FROM arena_matches ORDER BY id DESC LIMIT 100',
+          ),
+          answers: all(
+            'SELECT id,match_id,user_id,passed,total,code,created FROM arena_answers ORDER BY id DESC LIMIT 300',
+          ),
+        });
+      }
+      if (path === '/api/rank' && req.method === 'GET') {
+        let cls = String(url.searchParams.get('class') ?? '').slice(0, 60);
+        if (user.role === 'student')
+          cls = get('SELECT class FROM users WHERE id=?', user.id)?.class || cls;
+        return json(res, {
+          classes: workbench.classes(),
+          class: cls,
+          rows: arena.ranking(cls),
+        });
+      }
+      if (path === '/api/arena/status' && req.method === 'GET') {
+        if (user.role !== 'student')
+          throw error(403, '排位赛面向学生账号。');
+        return json(res, { rank: arena.summary(user), ...(await arena.status(user)) });
+      }
+      if (path === '/api/arena/join' && req.method === 'POST') {
+        if (user.role !== 'student')
+          throw error(403, '排位赛面向学生账号。');
+        limited(`arena:${user.id}`, 6, 60000, '匹配请求较多，请稍候再试。');
+        logLine(`排位赛匹配 ${user.id} ${user.name}`);
+        return json(res, {
+          rank: arena.summary(user),
+          match: await arena.join(user, {
+            modelConfig: activeModelConfig,
+            headers,
+          }),
+        });
+      }
+      if (path === '/api/arena/answer' && req.method === 'POST') {
+        if (user.role !== 'student')
+          throw error(403, '排位赛面向学生账号。');
+        limited(`arena-answer:${user.id}`, 8, 60000, '提交较多，请稍候再试。');
+        const view = await arena.answer(user, await body(req));
+        logLine(
+          `排位赛判定 ${user.id} ${user.name} ${view.judge?.passed}/${view.judge?.total}（${view.judge?.stage}）`,
+        );
+        return json(res, { rank: arena.summary(user), match: view });
+      }
+      if (path === '/api/arena/leave' && req.method === 'POST') {
+        if (user.role !== 'student')
+          throw error(403, '排位赛面向学生账号。');
+        return json(res, arena.leave(user));
       }
       throw error(404, '接口不存在。');
     }

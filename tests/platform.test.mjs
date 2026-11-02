@@ -50,6 +50,7 @@ const env = {
   OMLX_API_KEY: 'TEST-KEY',
   MODEL_TIMEOUT_MS: '3000',
   MAX_CONCURRENT: '1',
+  ARENA_WAIT_MS: '1200',
 };
 async function account(id, role) {
   const child = spawn(
@@ -534,4 +535,132 @@ test('程序阅读填空题走真实接口：全角逗号等等价写法判对�
   const note = notes.find((n) => n.note.includes(second.bank.text));
   assert.ok(note, '程序阅读题错答没有进错题本');
   assert.match(note.note, /参考答案/);
+});
+
+test('排位赛：人机 AI 降级题库、判题通过加星、真人匹配比例判胜负、段位榜', async () => {
+  upstreamError = true; // AI 出题不可用 → 必须自动退回内置题库
+  cookieA = await login('student_a'); // 早先用例退出过登录；student_b 密码已被改为 Replacement-Password-456!
+  {
+    const r = await call('/api/login', 'POST', {
+      id: 'student_b',
+      password: 'Replacement-Password-456!',
+    });
+    assert.equal(r.status, 200);
+    cookieB = r.headers.get('set-cookie').split(';')[0];
+  }
+  const [joinStatus, first] = await data('/api/arena/join', 'POST', {}, cookieA);
+  assert.equal(joinStatus, 200);
+  assert.equal(first.match.status, 'wait');
+  assert.ok(first.match.question.description);
+  assert.ok(first.rank.tier, '段位信息缺失');
+  // 同一时刻只有他一人排队 → 超时后自动变成同段位 AI 对手
+  await new Promise((r) => setTimeout(r, 1600));
+  const [, solo] = await data('/api/arena/status', 'GET', undefined, cookieA);
+  assert.equal(solo.match.status, 'play');
+  assert.equal(solo.match.ai, true);
+  assert.match(solo.match.opponent.name, /^AI对手/);
+  const [, bankView] = await data('/api/teacher/arena', 'GET', undefined, teacher);
+  assert.equal(
+    bankView.questions.find((q) => q.id === solo.match.question.id).source,
+    'bank',
+    'AI 不可用时没有退回题库',
+  );
+  const [, lost] = await data(
+    '/api/arena/answer',
+    'POST',
+    { matchId: solo.match.id, code: 'int main(){return 0;}' },
+    cookieA,
+  );
+  assert.equal(lost.match.judge.stage, '运行');
+  assert.ok(lost.match.judge.passed < lost.match.judge.total);
+  assert.equal(lost.match.result.win, false);
+  assert.equal(lost.rank.losses, first.rank.losses + 1);
+  assert.ok(lost.rank.stars >= first.rank.stars, '输了不应扣星');
+  // 第二次：直接提交题库参考答案 → 判胜 +1 星
+  const [, again] = await data('/api/arena/join', 'POST', {}, cookieA);
+  await new Promise((r) => setTimeout(r, 1600));
+  const [, second] = await data('/api/arena/status', 'GET', undefined, cookieA);
+  const key = second.match.question.title;
+  const answerCode = {
+    '两数之和': '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d\\n",a+b);return 0;}',
+    '长方形面积':
+      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d\\n",a*b);return 0;}',
+    '整商与余数':
+      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d\\n",a/b,a%b);return 0;}',
+    '除以 8 的浮点结果':
+      '#include <stdio.h>\nint main(void){int n;scanf("%d",&n);printf("%f\\n",n/8.0);return 0;}',
+    '秒数换算':
+      '#include <stdio.h>\nint main(void){int t;scanf("%d",&t);printf("%d %d %d\\n",t/3600,t%3600/60,t%60);return 0;}',
+    '小写字母转大写':
+      '#include <stdio.h>\nint main(void){char c;scanf("%c",&c);printf("%c\\n",c-32);return 0;}',
+    '三个数取最大（条件表达式）':
+      '#include <stdio.h>\nint main(void){int a,b,c,m;scanf("%d %d %d",&a,&b,&c);m=(a>b?a:b)>c?(a>b?a:b):c;printf("%d\\n",m);return 0;}',
+    '四则运算一行输出':
+      '#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("%d %d %d %d\\n",a+b,a-b,a*b,a/b);return 0;}',
+  }[key];
+  assert.ok(answerCode, `题库出了未知题目：${key}`);
+  const [, won] = await data(
+    '/api/arena/answer',
+    'POST',
+    { matchId: second.match.id, code: answerCode },
+    cookieA,
+  );
+  assert.equal(won.match.judge.passed, won.match.judge.total);
+  assert.equal(won.match.result.win, true);
+  assert.ok(won.rank.wins >= 1);
+  const [, secondView] = await data('/api/teacher/arena', 'GET', undefined, teacher);
+  assert.ok(
+    secondView.answers.some((a) => a.code === answerCode),
+    '学生答案没有存档',
+  );
+  assert.ok(
+    secondView.matches.some((m) => m.id === second.match.id && m.status === 'over'),
+    '对局没有收尾',
+  );
+  // 真人匹配：B 先入池，A 入池时应与 B 配成同一场
+  const [, bJoin] = await data('/api/arena/join', 'POST', {}, cookieB);
+  const [, aJoin] = await data('/api/arena/join', 'POST', {}, cookieA);
+  assert.equal(aJoin.match.status, 'play');
+  assert.equal(aJoin.match.ai, false);
+  assert.equal(aJoin.match.id, bJoin.match.id);
+  assert.equal(aJoin.match.question.id, bJoin.match.question.id);
+  const [, arch] = await data('/api/teacher/arena', 'GET', undefined, teacher);
+  const humanAnswer = arch.questions.find(
+    (q) => q.id === aJoin.match.question.id,
+  ).answer;
+  const [, bWrong] = await data(
+    '/api/arena/answer',
+    'POST',
+    { matchId: aJoin.match.id, code: 'int main(){return 0;}' },
+    cookieB,
+  );
+  assert.ok(
+    !bWrong.match.result.win,
+    '一方未提交时不应先判定胜负',
+  );
+  assert.ok(bWrong.match.result.pending, '应先处于等待对手提交的状态');
+  const [, aRight] = await data(
+    '/api/arena/answer',
+    'POST',
+    { matchId: aJoin.match.id, code: humanAnswer },
+    cookieA,
+  );
+  assert.equal(aRight.match.result.win, true);
+  // 排行榜：从高到低，A 至少两胜
+  const [, board] = await data('/api/rank', 'GET', undefined, cookieA);
+  assert.equal(board.class, '26计算机职教高考班');
+  const rows = board.rows;
+  assert.ok(rows.length >= 2);
+  for (let i = 1; i < rows.length; i++)
+    assert.ok(rows[i - 1].stars >= rows[i].stars, '排行榜没有按星数从高到低');
+  const me = rows.find((r) => r.id === 'student_a');
+  assert.ok(me.wins >= 2);
+  assert.ok('starsInTier' in me && me.starsInTier >= 1 && me.starsInTier <= 5);
+  // 排位赛提交也进入“提交代码”，标题带题号
+  const [, subs] = await data('/api/submissions', 'GET', undefined, teacher);
+  assert.ok(
+    subs.some((s) => s.title.startsWith('排位赛 · ')),
+    '排位赛代码没有写入提交记录',
+  );
+  upstreamError = false;
 });

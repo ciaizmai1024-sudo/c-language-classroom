@@ -89,7 +89,7 @@ function recentlyUsed(userId) {
 
 // ---------- 模型调用（非流式，仅供工作台） ----------
 
-async function complete(ctx, messages, { maxTokens = 800, temperature = 0.4 }) {
+export async function complete(ctx, messages, { maxTokens = 800, temperature = 0.4 }) {
   const config = ctx.modelConfig();
   if (!config.model)
     throw Error('未指定模型，请在“账号设置”或 .env 的 OMLX_MODEL 中配置。');
