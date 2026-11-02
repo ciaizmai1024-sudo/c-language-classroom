@@ -52,6 +52,28 @@ const env = {
   MAX_CONCURRENT: "1",
   ARENA_WAIT_MS: "1200",
 };
+// 直接写入指定段位/星数：用于构造青铜（答题局）与白银（编程题局）场景。
+function seedRank(id, stars, tier) {
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const { run } = await import('./server/db.mjs');
+       run('INSERT INTO arena_ranks(user_id,stars,wins,losses,tier,penalty,updated) VALUES(?,?,0,0,?,0,?) ON CONFLICT(user_id) DO UPDATE SET stars=excluded.stars, tier=excluded.tier, penalty=0, updated=excluded.updated',
+         process.env.SEED_ID, Number(process.env.SEED_STARS), Number(process.env.SEED_TIER), Date.now());`,
+    ],
+    {
+      env: {
+        ...env,
+        SEED_ID: id,
+        SEED_STARS: String(stars),
+        SEED_TIER: String(tier),
+      },
+      stdio: "pipe",
+    },
+  );
+}
 async function account(id, role) {
   const child = spawn(
     process.execPath,
@@ -554,6 +576,9 @@ test("排位赛：人机 AI 降级题库、判题通过加星、真人匹配比�
     assert.equal(r.status, 200);
     cookieB = r.headers.get("set-cookie").split(";")[0];
   }
+  // 青铜低星对局现在默认抽答题包（选择题/填空题）；本用例测编程题流程，先把两人预置到白银。
+  seedRank("student_a", 5, 1);
+  seedRank("student_b", 5, 1);
   const [joinStatus, first] = await data(
     "/api/arena/join",
     "POST",
@@ -704,12 +729,11 @@ test("排位赛：人机 AI 降级题库、判题通过加星、真人匹配比�
     assert.ok(rows[i - 1].stars >= rows[i].stars, "排行榜没有按星数从高到低");
   const me = rows.find((r) => r.id === "student_a");
   assert.ok(me.wins >= 2);
-  // 新体系：星数不再自动定段，所有人从青铜起步，升段只能靠晋级赛。
+  // 新体系：星数不再自动定段，学生从青铜起步；本用例两个测试账号预置白银测编程题局。
   assert.ok(
-    rows.every((r) => r.tier === "青铜"),
-    "段位应全部从青铜起步",
+    rows.every((r) => ["青铜", "白银"].includes(r.tier)),
+    "段位应从青铜起步（测试账号预置白银除外）",
   );
-  assert.ok(rows.every((r) => r.tierIndex === 0));
   // 排位赛提交也进入“提交代码”，标题带题号
   const [, subs] = await data("/api/submissions", "GET", undefined, teacher);
   assert.ok(
@@ -853,4 +877,71 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
   const [, st4] = await data("/api/arena/status", "GET", undefined, cookieB);
   assert.equal(st4.promotionInfo.canStart, false);
   assert.match(st4.promotionInfo.last.result, /晋级失败/);
+});
+
+test("排位赛答题局：青铜低星对局不写代码，3 道选择题或 2 道填空题，全部答对才能赢 AI", async () => {
+  seedRank("student_a", 5, 0); // 青铜 → 必须抽答题包
+  const [, j] = await data("/api/arena/join", "POST", {}, cookieA);
+  assert.equal(j.match.status, "wait");
+  const q = j.match.question;
+  assert.ok(
+    q.kind === "mcq" || q.kind === "blank",
+    "青铜对局应随机抽选择题或填空题",
+  );
+  const n = q.kind === "mcq" ? 3 : 2;
+  assert.equal(q.items.length, n, "答题包题数不对");
+  if (q.kind === "mcq")
+    for (const it of q.items) assert.equal((it.options || []).length, 4);
+  await new Promise((r) => setTimeout(r, 2500)); // 等 AI 对手入场
+  const [, st] = await data("/api/arena/status", "GET", undefined, cookieA);
+  assert.equal(st.match.status, "play");
+  // 全部答错：AI 局要求全部答对，判负、不扣星。
+  const wrong = q.kind === "mcq" ? ["Z", "Z", "Z"] : ["zz", "zz"];
+  const [, w] = await data(
+    "/api/arena/answer",
+    "POST",
+    { matchId: j.match.id, answers: wrong },
+    cookieA,
+  );
+  assert.equal(w.match.judge.total, n);
+  assert.equal(w.match.judge.passed, 0);
+  assert.equal(w.match.result.win, false);
+  assert.match(w.match.result.text, /只答对/);
+  // 第二局：从库里取本局正确答案提交，全部答对应战胜 AI、+1 星。
+  const [, j2] = await data("/api/arena/join", "POST", {}, cookieA);
+  const answers = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const { get } = await import('./server/db.mjs');
+         process.stdout.write(get('SELECT answer FROM arena_questions WHERE id=?', Number(process.env.QID)).answer);`,
+      ],
+      { env: { ...env, QID: String(j2.match.question.id) }, stdio: "pipe" },
+    )
+      .toString(),
+  );
+  assert.equal(answers.length, j2.match.question.items.length);
+  await new Promise((r) => setTimeout(r, 2500)); // 等 AI 对手入场
+  const [, st2] = await data("/api/arena/status", "GET", undefined, cookieA);
+  assert.equal(st2.match.status, "play");
+  const [, g] = await data(
+    "/api/arena/answer",
+    "POST",
+    { matchId: j2.match.id, answers },
+    cookieA,
+  );
+  assert.equal(g.match.judge.passed, answers.length);
+  assert.equal(g.match.result.win, true);
+  assert.match(g.match.result.text, /答对全部/);
+  assert.ok(g.rank.wins >= 1);
+  // 青铜答题包不依赖模型：换一个账号（也预置青铜）在上游模型故障时仍能开局。
+  seedRank("student_b", 6, 0);
+  upstreamError = true;
+  const [j3s, j3] = await data("/api/arena/join", "POST", {}, cookieB);
+  assert.equal(j3s, 200, `意外状态 ${j3s}: ${JSON.stringify(j3)}`);
+  assert.ok(j3.match.question.items.length > 0);
+  await data("/api/arena/leave", "POST", {}, cookieB);
+  upstreamError = false;
 });

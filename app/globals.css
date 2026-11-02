@@ -1373,3 +1373,39 @@ td {
 .arena-clock.urgent b {
   color: #a13e3e;
 }
+.quiz-board {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 10px;
+}
+.quiz-item {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.quiz-item p {
+  margin: 0 0 8px;
+}
+.quiz-opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  margin: 4px 0;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+  cursor: pointer;
+  font: inherit;
+}
+.quiz-opt.sel {
+  border-color: #2563eb;
+  background: #eff6ff;
+  font-weight: 600;
+}
+.quiz-opt:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

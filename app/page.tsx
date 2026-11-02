@@ -260,6 +260,8 @@ type ArenaMatch = {
     stdin_example: string;
     expected: string;
     source: string;
+    kind?: "code" | "mcq" | "blank";
+    items?: { q: string; options?: string[] }[];
   };
   opponent: { name: string; ai: boolean };
   result?: {
@@ -498,6 +500,7 @@ export default function Home() {
     [promoCode, setPromoCode] = useState(
       "#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n",
     ),
+    [quizAnswers, setQuizAnswers] = useState<string[]>([]),
     [arenaBusy, setArenaBusy] = useState(false);
   const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null),
     [clock, setClock] = useState(() => Date.now()),
@@ -642,15 +645,20 @@ export default function Home() {
     setArenaBusy(true);
     setError("");
     try {
-      const r = await api<ArenaState>("/arena/answer", "POST", {
-        matchId: match.id,
-        code: arenaCode,
-      });
+      const quiz =
+        match.question.kind === "mcq" || match.question.kind === "blank";
+      const r = await api<ArenaState>(
+        "/arena/answer",
+        "POST",
+        quiz
+          ? { matchId: match.id, answers: quizAnswers }
+          : { matchId: match.id, code: arenaCode },
+      );
       setArena(r);
       setNotice(
         r.match?.judge
           ? `判定完成：${r.match.judge.message}`
-          : "代码已提交，等待判题。",
+          : "提交完成，等待判定。",
       );
     } catch (e) {
       setError((e as Error).message);
@@ -755,6 +763,12 @@ export default function Home() {
   // 对局或晋级赛没打完，学习对话/练习/作业等其他页面全部禁用，并强制停在排位赛页。
   const promoView = arena?.promotion ?? arena?.promotionInfo?.promotion ?? null;
   const promoOpen = !!promoView && promoView.status === "play";
+  // 新对局开始时清空答题选择（青铜答题局：选择题/填空题）。
+  useEffect(() => {
+    const items = arena?.match?.question?.items;
+    setQuizAnswers(Array(items?.length ?? 0).fill(""));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arena?.match?.id, arena?.match?.question?.id]);
   const lockTabs =
     user?.role === "student" &&
     ((!!arena?.match && arena.match.status !== "over") || promoOpen);
@@ -1952,7 +1966,8 @@ export default function Home() {
               </div>
               <p className="muted">
                 段位按考纲知识点划分：所有学生都从青铜开始，初始星位按站内学习折算（练习判对、提交代码、对话、错题、在线运行），排位赛每胜一场再
-                +1 星、失败不扣星，星数不设上限；升段只能打晋级赛——当前段位满 10
+                +1 星、失败不扣星，星数不设上限；青铜（低星段位）的排位赛不写代码，而是
+                3 道选择题或 2 道填空题的答题局；升段只能打晋级赛——当前段位满 10
                 星即可参加，从该段位知识点题库随机抽 3
                 题，代码通过全部测试用例算答对，答对 2 题升一段并把星数重置为 1
                 星，晋级失败扣 1 星。
@@ -2063,12 +2078,16 @@ export default function Home() {
                 )}
                 <p className="muted">
                   题目范围＝AI工作台里设置的“已学知识点”（未设置时默认到考纲前 4
-                  个：数据表示与处理、运算与表达式、赋值语句与赋值表达式、数据输入输出）；同一时刻匹配的人超过
-                  2 人时配实力最接近的两人，一人时约 20 秒后派同段位 AI
-                  对手。代码通过全部测试用例，或比对手通过比例高，就获胜（+1
+                  个：数据表示与处理、运算与表达式、赋值语句与赋值表达式、数据输入输出）。
+                  青铜低星段位的对局不写代码：系统随机抽
+                  <b>3 道选择题</b>或<b>2 道填空题</b>
+                  组成答题包，答对题数多者胜、平局比用时，对 AI 要全部答对才赢；
+                  同一时刻匹配的人超过 2 人时配实力最接近的两人，一人时约 20
+                  秒后派同段位 AI 对手。
+                  白银及以上段位写代码，代码通过全部测试用例，或比对手通过比例高，就获胜（+1
                   星），没过只算输、不扣星；两人都实现功能时比用时，用时短的胜。一局限时
                   10
-                  分钟，页面上有倒计时；对局进行中学习对话、练习等其他页面暂时禁用，结算后自动恢复。题目和你的代码都会保存（“提交代码”里显示为“排位赛
+                  分钟，页面上有倒计时；对局进行中学习对话、练习等其他页面暂时禁用，结算后自动恢复。答题选择和代码都会保存（“提交代码”里显示为“排位赛
                   · 题目名”）。另外：当前段位满 10
                   星后可在本页打晋级赛——从当前段位知识点的题库随机抽 3
                   题，每题代码通过全部用例算答对，答对 2 题就升一段（星数重置为
@@ -2125,41 +2144,129 @@ export default function Home() {
                           难度 {arena.match.question.level}
                         </span>
                         <span className="arena-tag">
-                          {arena.match.question.source === "ai"
-                            ? "AI 出题"
-                            : "题库"}
+                          {arena.match.question.kind === "mcq"
+                            ? "答题局 · 3 道选择题"
+                            : arena.match.question.kind === "blank"
+                              ? "答题局 · 2 道填空题"
+                              : arena.match.question.source === "ai"
+                                ? "AI 出题"
+                                : "题库"}
                         </span>
                         <span className="arena-tag">
                           对手：{arena.match.opponent.name}
                         </span>
                       </h3>
                       <MessageText text={arena.match.question.description} />
-                      <pre>
-                        <code>{`输入例：${arena.match.question.stdin_example}\n输出例：${arena.match.question.expected}`}</code>
-                      </pre>
+                      {arena.match.question.stdin_example ? (
+                        <pre>
+                          <code>{`输入例：${arena.match.question.stdin_example}\n输出例：${arena.match.question.expected}`}</code>
+                        </pre>
+                      ) : null}
                     </div>
                     {!arena.match.myAnswer && arena.match.status === "play" && (
-                      <>
-                        <Textarea
-                          aria-label="对战代码"
-                          rows={12}
-                          value={arenaCode}
-                          onChange={(e) => setArenaCode(e.target.value)}
-                          maxLength={20000}
-                          disabled={arenaBusy}
-                        />
-                        <Button
-                          onClick={() => void act(submitArena)}
-                          disabled={arenaBusy || !arenaCode.trim()}
-                        >
-                          提交代码判定
-                        </Button>
-                      </>
+                      arena.match.question.kind === "mcq" ? (
+                        <div className="quiz-board">
+                          {(arena.match.question.items || []).map((it, i) => (
+                            <div className="quiz-item" key={i}>
+                              <p>
+                                <b>{i + 1}. </b>
+                                <MessageText text={it.q} />
+                              </p>
+                              {(it.options || []).map((opt, j) => (
+                                <button
+                                  key={j}
+                                  type="button"
+                                  className={`quiz-opt ${quizAnswers[i] === String.fromCharCode(65 + j) ? "sel" : ""}`}
+                                  disabled={arenaBusy}
+                                  onClick={() =>
+                                    setQuizAnswers((prev) =>
+                                      prev.map((v, k) =>
+                                        k === i
+                                          ? String.fromCharCode(65 + j)
+                                          : v,
+                                      ),
+                                    )
+                                  }
+                                >
+                                  {String.fromCharCode(65 + j)}. {opt}
+                                </button>
+                              ))}
+                            </div>
+                          ))}
+                          <Button
+                            onClick={() => void act(submitArena)}
+                            disabled={
+                              arenaBusy ||
+                              (arena.match.question.items || []).some(
+                                (_, i) => !quizAnswers[i],
+                              )
+                            }
+                          >
+                            提交答案
+                          </Button>
+                        </div>
+                      ) : arena.match.question.kind === "blank" ? (
+                        <div className="quiz-board">
+                          {(arena.match.question.items || []).map((it, i) => (
+                            <div className="quiz-item" key={i}>
+                              <p>
+                                <b>{i + 1}. </b>
+                                <MessageText text={it.q} />
+                              </p>
+                              <Textarea
+                                rows={1}
+                                aria-label={`填空 ${i + 1}`}
+                                value={quizAnswers[i] ?? ""}
+                                onChange={(e) =>
+                                  setQuizAnswers((prev) =>
+                                    prev.map((v, k) =>
+                                      k === i ? e.target.value : v,
+                                    ),
+                                  )
+                                }
+                                maxLength={200}
+                                disabled={arenaBusy}
+                              />
+                            </div>
+                          ))}
+                          <Button
+                            onClick={() => void act(submitArena)}
+                            disabled={
+                              arenaBusy ||
+                              (arena.match.question.items || []).some(
+                                (_, i) => !(quizAnswers[i] || "").trim(),
+                              )
+                            }
+                          >
+                            提交答案
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <Textarea
+                            aria-label="对战代码"
+                            rows={12}
+                            value={arenaCode}
+                            onChange={(e) => setArenaCode(e.target.value)}
+                            maxLength={20000}
+                            disabled={arenaBusy}
+                          />
+                          <Button
+                            onClick={() => void act(submitArena)}
+                            disabled={arenaBusy || !arenaCode.trim()}
+                          >
+                            提交代码判定
+                          </Button>
+                        </>
+                      )
                     )}
                     {arena.match.myAnswer && (
                       <p>
-                        你的提交已判定：{arena.match.myAnswer.passed}/
-                        {arena.match.myAnswer.total} 通过，用时{" "}
+                        {arena.match.question.kind === "mcq" ||
+                        arena.match.question.kind === "blank"
+                          ? `你答对 ${arena.match.myAnswer.passed}/${arena.match.myAnswer.total} 题`
+                          : `你的提交已判定：${arena.match.myAnswer.passed}/${arena.match.myAnswer.total} 通过`}
+                        ，用时 {" "}
                         {arena.match.myAnswer.used ?? "—"} 秒。
                       </p>
                     )}
@@ -2232,7 +2339,13 @@ export default function Home() {
                     )}
                     {arena.match.result?.opponentAnswer ? (
                       <details>
-                        <summary>查看对手提交的代码</summary>
+                          <summary>
+                            查看对手提交的
+                            {arena.match.question.kind === "mcq" ||
+                            arena.match.question.kind === "blank"
+                              ? "答案"
+                              : "代码"}
+                          </summary>
                         <pre>
                           <code>{arena.match.result.opponentAnswer}</code>
                         </pre>

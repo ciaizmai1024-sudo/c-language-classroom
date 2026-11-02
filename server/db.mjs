@@ -57,6 +57,20 @@ if (
   );
   db.exec("DELETE FROM arena_ranks");
 }
+// 迁移：答题局（青铜低星对局：3 道选择题或 2 道填空题）——题目表补 kind/items 列。
+if (
+  !db
+    .prepare("PRAGMA table_info(arena_questions)")
+    .all()
+    .some((c) => c.name === "kind")
+) {
+  db.exec(
+    "ALTER TABLE arena_questions ADD COLUMN kind TEXT NOT NULL DEFAULT 'code'",
+  );
+  db.exec(
+    "ALTER TABLE arena_questions ADD COLUMN items TEXT NOT NULL DEFAULT '[]'",
+  );
+}
 // 迁移：知识点体系换为考纲 22 个知识点（按教材章节顺序）。
 // 旧的六分大类名称在历史记录里改写到最接近的新知识点，保证学习统计不断档。
 for (const [from, to] of [

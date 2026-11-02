@@ -14,7 +14,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as pathJoin } from "node:path";
 import { all, get, run } from "./db.mjs";
-import { topics } from "./questions.mjs";
+import { topics, answerAccepted } from "./questions.mjs";
 import { complete, knowledgeState, DEFAULT_COURSE } from "./workbench.mjs";
 
 export const TIERS = ["青铜", "白银", "铂金", "钻石", "王者"];
@@ -653,6 +653,126 @@ function bankQuestion(learned) {
 }
 // 已学范围内有题库题就直接用（毫秒级）；只有范围外没题才去调模型出题。
 // 否则 60 人同时匹配会把本机模型队列堵死，join 一次要等 40 秒。
+// 低星段位（青铜）答题局：每次对战不是写代码，而是 3 道选择题或 2 道填空题。
+// 题目都只覆盖已学前 4 个知识点，难度 1～2 星。
+const QUIZ_MCQ = [
+  { topic: "数据表示与处理", level: 1, q: "下面哪个是 C 语言合法的标识符（变量名）？", options: ["2a", "a_b", "int", "a-b"], answer: "B", tip: "标识符由字母、数字、下划线组成，不能以数字开头，也不能是关键字。" },
+  { topic: "数据表示与处理", level: 1, q: "在 C 语言中，存放一个字符用的数据类型是？", options: ["int", "char", "float", "double"], answer: "B", tip: "char 类型占 1 个字节，专门存字符。" },
+  { topic: "数据表示与处理", level: 1, q: "字符 ’A’ 的 ASCII 码是 65，那字符 ’C’ 的 ASCII 码值是？", options: ["63", "65", "67", "97"], answer: "C", tip: "大写字母按顺序连号：’A’是 65，’B’是 66，’C’是 67。" },
+  { topic: "数据表示与处理", level: 2, q: "在我们用的编译环境里，int 类型通常占多大内存？", options: ["1 个字节", "固定 2 个字节", "通常 4 个字节", "固定 10 个字节"], answer: "C", tip: "现在常见编译环境下 int 一般是 4 个字节。" },
+  { topic: "数据表示与处理", level: 1, q: "下面哪一项是常量（值不能被改变）？", options: ["3.14", "x", "a = b", "sum"], answer: "A", tip: "3.14 是字面量常量；x、sum 是变量，a = b 是赋值语句。" },
+  { topic: "运算与表达式", level: 1, q: "C 语言中，表达式 7 / 2 的值是？", options: ["3.5", "3", "4", "0"], answer: "B", tip: "整数除以整数，结果还是整数（小数部分直接舍去）。" },
+  { topic: "运算与表达式", level: 1, q: "表达式 7 % 3 的值是？", options: ["2", "1", "0", "3"], answer: "B", tip: "% 是求余数：7 ÷ 3 余 1。" },
+  { topic: "运算与表达式", level: 2, q: "下面哪个式子不会改变变量 x 的值？", options: ["x++", "++x", "x + 1", "x += 1"], answer: "C", tip: "x + 1 只是算一下，没有把结果存回 x。" },
+  { topic: "运算与表达式", level: 1, q: "表达式 1 + 2 * 3 的值是？", options: ["9", "7", "6", "3"], answer: "B", tip: "乘法比加法优先：先算 2 * 3 = 6，再加 1。" },
+  { topic: "运算与表达式", level: 2, q: "表达式 -5 / 2（都是整数）的值是？", options: ["-2.5", "-2", "-3", "2"], answer: "B", tip: "C 语言整数除法向 0 的方向取整，-2.5 变 -2。" },
+  { topic: "赋值语句与赋值表达式", level: 1, q: "a = 1 和 a == 1 的区别是？", options: ["完全一样", "前者是赋值，后者是判断是否相等", "两个都是判断", "前者是判断，后者是赋值"], answer: "B", tip: "一个等号是赋值，两个等号才是判断相等。" },
+  { topic: "赋值语句与赋值表达式", level: 1, q: "执行 int a = 2; a += 3; 之后，a 的值是？", options: ["2", "3", "5", "6"], answer: "C", tip: "a += 3 相当于 a = a + 3，即 2 + 3 = 5。" },
+  { topic: "赋值语句与赋值表达式", level: 2, q: "执行 int a = 5, b = 2, t; t = a; a = b; b = t; 之后，a 和 b 的值分别是？", options: ["5 和 2", "2 和 5", "5 和 5", "2 和 2"], answer: "B", tip: "中间变量 t 先把 a 的旧值存起来，才能完成交换。" },
+  { topic: "赋值语句与赋值表达式", level: 1, q: "下面哪个变量定义写法是正确的？", options: ["int x = 0;", "int x = ;", "x = 0;", "integer x = 0;"], answer: "A", tip: "定义必须带类型名（int），C 语言里没有 integer 这个类型。" },
+  { topic: "数据输入输出", level: 1, q: "要从键盘读入一个整数存进变量 n，正确的写法是？", options: ["scanf(\"%d\", n);", "scanf(\"%d\", &n);", "printf(\"%d\", n);", "cin >> n;"], answer: "B", tip: "scanf 要传变量的地址，变量名前加 &。" },
+  { topic: "数据输入输出", level: 1, q: "printf(\"%d\\n\", 3 + 4); 的输出是？", options: ["%d", "7", "34", "编译报错"], answer: "B", tip: "%d 会被算式 3 + 4 的结果 7 替换。" },
+  { topic: "数据输入输出", level: 1, q: "用 scanf 读入一个 float 小数，格式说明符应该用？", options: ["%d", "%c", "%f", "%s"], answer: "C", tip: "%d 整数、%c 字符、%f 小数、%s 字符串。" },
+  { topic: "数据输入输出", level: 1, q: "想在屏幕上输出 Hello，正确的语句是？", options: ["printf(\"Hello\");", "printf(Hello);", "cout << \"Hello\";", "print(\"Hello\");"], answer: "A", tip: "文本必须用双引号包住，输出函数名是 printf。" },
+];
+const QUIZ_BLANK = [
+  { topic: "数据输入输出", level: 1, q: "把两个整数从键盘读进 a 和 b：`scanf(\"%d %d\", &a, ______ );` 空里填什么？", answer: "&b", tip: "scanf 里每个变量前面都要加 &。" },
+  { topic: "运算与表达式", level: 1, q: "`int a = 9; printf(\"%d\", a % 4);` 输出多少？空里填数字。", answer: "1", tip: "9 ÷ 4 余 1。" },
+  { topic: "运算与表达式", level: 2, q: "要让 `9 / ______` 的结果等于 4.5，空里填什么？", answer: "2.0", alt: ["2.0f"], tip: "只有把除数写成小数 2.0，才会按真实除法算。" },
+  { topic: "赋值语句与赋值表达式", level: 1, q: "`int x = 5; x -= 2;` 之后 x 的值是多少？空里填数字。", answer: "3", tip: "x -= 2 就是 x = x - 2。" },
+  { topic: "赋值语句与赋值表达式", level: 2, q: "`a = a + 3;` 可以简写成 `a __ 3;`，空里填运算符（不带空格）。", answer: "+=", tip: "复合赋值运算符 += 把加法和赋值合在一起。" },
+  { topic: "赋值语句与赋值表达式", level: 2, q: "`int a = 1, b = 2, t; t = a; a = b; b = t;` 之后 a 的值是多少？空里填数字。", answer: "2", tip: "t 存了 a 的旧值，a 被换成了 b 的值。" },
+  { topic: "数据表示与处理", level: 2, q: "`char c = ’B’; printf(\"%d\", c - ’A’);` 输出多少？空里填数字。", answer: "1", tip: "字符相减算的是 ASCII 码差：B 比 A 大 1。" },
+  { topic: "数据表示与处理", level: 1, q: "字符 ’A’ 的 ASCII 码是 65，那字符 ’D’ 的 ASCII 码是多少？空里填数字。", answer: "68", tip: "D 在 A 后面第 3 个，65 + 3 = 68。" },
+  { topic: "数据输入输出", level: 2, q: "`printf(\"%.1f\", 1.0 / 2);` 输出多少？空里填数字。", answer: "0.5", tip: "%.1f 保留一位小数，1.0 / 2 是 0.5。" },
+  { topic: "数据输入输出", level: 2, q: "把键盘输入的一个字符读进变量 c：`scanf(\"______\", &c);` 空里填格式说明符。", answer: "%c", tip: "%c 对应 char 字符。" },
+];
+function pickQuizItems(pool, n, tier) {
+  let bag = pool.slice();
+  const out = [];
+  while (out.length < n && bag.length) {
+    const it = weightedPick(bag, tier);
+    out.push(it);
+    bag = bag.filter((x) => x !== it);
+  }
+  return out;
+}
+function quizPackage(learned, tier) {
+  const mcq = QUIZ_MCQ.filter((t) => learned.includes(t.topic));
+  const blank = QUIZ_BLANK.filter((t) => learned.includes(t.topic));
+  let kind = null;
+  if (Math.random() < 0.5 && mcq.length >= 3) kind = "mcq";
+  else if (blank.length >= 2) kind = "blank";
+  else if (mcq.length >= 3) kind = "mcq";
+  if (!kind) return null;
+  const items = pickQuizItems(kind === "mcq" ? mcq : blank, kind === "mcq" ? 3 : 2, tier);
+  if (items.length < (kind === "mcq" ? 3 : 2)) return null;
+  return { kind, level: Math.max(...items.map((i) => i.level || 1)), items };
+}
+function saveQuiz(cls, course, pkg) {
+  const topic = [...new Set(pkg.items.map((i) => i.topic))].join("、");
+  const title =
+    pkg.kind === "mcq" ? "三道选择题快答" : "两道程序填空题";
+  const description =
+    pkg.kind === "mcq"
+      ? "本局不用写代码：3 道单选题，每题分值相同，选完后一次性提交。答对题数多的一方获胜，答对数相同时用时短的胜；对 AI 必须全部答对才能赢。"
+      : "本局不用写代码：2 道程序填空题，填完后一次性提交。答对题数多的一方获胜，答对数相同时用时短的胜；对 AI 必须全部答对才能赢。";
+  run(
+    `INSERT INTO arena_questions(class,course,topic,level,title,description,
+       stdin_example,expected,tests,answer,source,created,kind,items)
+     VALUES(?,?,?,?,?,?,?,?,?,?, 'bank', ?, ?, ?)`,
+    cls,
+    course,
+    topic,
+    pkg.level,
+    title,
+    description,
+    "",
+    `共 ${pkg.items.length} 题`,
+    "[]",
+    JSON.stringify(pkg.items.map((i) => i.answer)),
+    Date.now(),
+    pkg.kind,
+    JSON.stringify(pkg.items),
+  );
+  return get("SELECT * FROM arena_questions WHERE id=last_insert_rowid()");
+}
+function gradeQuiz(q, answers) {
+  const items = JSON.parse(q.items || "[]");
+  if (!Array.isArray(answers) || answers.length !== items.length)
+    throw bad(400, `请按顺序作答全部 ${items.length} 题。`);
+  let passed = 0;
+  const detail = [];
+  const lines = [];
+  items.forEach((it, i) => {
+    const yours = String(answers[i] ?? "").trim();
+    let ok = false;
+    if (q.kind === "mcq") ok = yours.toUpperCase() === it.answer;
+    else ok = answerAccepted({ answer: it.answer, alt: it.alt || [], options: [] }, yours);
+    if (ok) passed++;
+    const label = `第${i + 1}题（${q.kind === "mcq" ? "单选" : "填空"}）`;
+    const right =
+      q.kind === "mcq"
+        ? `${it.answer}. ${(it.options || [])["ABCD".indexOf(it.answer)] ?? ""}`
+        : it.answer;
+    detail.push({
+      ok,
+      in: `${label} ${it.q}`,
+      out: right,
+      actual: yours || "（未作答）",
+      note: `${ok ? "" : `正确答案 ${right}。`}${it.tip ? ` 解析：${it.tip}` : ""}`,
+    });
+    lines.push(`${label}：${yours || "（未作答）"} —— ${ok ? "✓" : `✗ 正确：${it.answer}`}`);
+  });
+  return {
+    passed,
+    total: items.length,
+    stage: "答题",
+    message: `答对 ${passed}/${items.length} 题。`,
+    detail,
+    plain: lines.join("\n"),
+  };
+}
 // 按段位加权的抽题：青铜多抽 1～2 星入门题，段位越高越偏向 3 星提高题。
 const LEVEL_WEIGHTS = [
   //        1星 2星 3星+
@@ -800,6 +920,14 @@ function viewOf(q) {
     stdin_example: q.stdin_example,
     expected: q.expected,
     source: q.source,
+    kind: q.kind || "code",
+    items:
+      q.kind && q.kind !== "code"
+        ? JSON.parse(q.items || "[]").map((it) => ({
+            q: it.q,
+            options: it.options || [],
+          }))
+        : [],
   };
 }
 
@@ -919,6 +1047,27 @@ export async function join(user, ctx) {
     );
     return payload(get("SELECT * FROM arena_matches WHERE id=?", m.id), user);
   }
+  // 青铜（低星段位）对局：不写代码，抽 3 道选择题或 2 道填空题的答题包。
+  if (myRank.tier === 0) {
+    const pkg = quizPackage(learnedTopics(me.class, course), 0);
+    if (pkg) {
+      const qz = saveQuiz(me.class, course, pkg);
+      run(
+        "INSERT INTO arena_matches(class,user_a,user_b,ai,question_id,status,created) VALUES(?,?,?,?,?,?,?)",
+        me.class,
+        user.id,
+        "",
+        0,
+        qz.id,
+        "wait",
+        Date.now(),
+      );
+      return payload(
+        get("SELECT * FROM arena_matches WHERE id=last_insert_rowid()"),
+        user,
+      );
+    }
+  }
   const bank = bankPicked(learnedTopics(me.class, course), myRank.tier);
   const q = bank
     ? saveQuestion(me.class, course, bank)
@@ -1010,9 +1159,6 @@ function decide(m, winnerId, note, countLoss = true) {
   }
 }
 export async function answer(user, data) {
-  const code = typeof data.code === "string" ? data.code.trim() : "";
-  if (!code) throw bad(400, "请先粘贴代码，再提交判定。");
-  if (code.length > 20000) throw bad(400, "代码请控制在 20000 字以内。");
   const m = myOpenMatch(user.id);
   if (!m || m.status === "wait")
     throw bad(409, "还没有开始的一场排位赛，请先点击“参加排位赛”。");
@@ -1025,14 +1171,27 @@ export async function answer(user, data) {
       user.id,
     )
   )
-    throw bad(409, "你这局已经交过代码了，结果已按第一次提交判定。");
+    throw bad(409, "你这局已经交过了，结果已按第一次提交判定。");
   const q = get("SELECT * FROM arena_questions WHERE id=?", m.question_id);
-  const judged = await judge(q, code);
+  const quiz = !!(q.kind && q.kind !== "code");
+  let judged;
+  let saved;
+  if (quiz) {
+    judged = gradeQuiz(q, data.answers);
+    saved = judged.plain;
+  } else {
+    const code = typeof data.code === "string" ? data.code.trim() : "";
+    if (!code) throw bad(400, "请先粘贴代码，再提交判定。");
+    if (code.length > 20000)
+      throw bad(400, "代码请控制在 20000 字以内。");
+    judged = await judge(q, code);
+    saved = code;
+  }
   run(
     "INSERT INTO arena_answers(match_id,user_id,code,passed,total,created) VALUES(?,?,?,?,?,?)",
     m.id,
     user.id,
-    code,
+    saved,
     judged.passed,
     judged.total,
     Date.now(),
@@ -1042,7 +1201,7 @@ export async function answer(user, data) {
     user.id,
     user.name,
     `排位赛 · ${q.title}`,
-    code,
+    saved,
     Date.now(),
   );
   let doneNow = null;
@@ -1053,8 +1212,10 @@ export async function answer(user, data) {
       m,
       win ? user.id : "",
       win
-        ? `代码全部测试通过（用时 ${aiSec} 秒），战胜 AI 对手 +1 星。`
-        : "未通过全部测试，本局判负（不扣星）。",
+        ? `${quiz ? `答对全部 ${judged.total} 题` : "代码全部测试通过"}（用时 ${aiSec} 秒），战胜 AI 对手 +1 星。`
+        : quiz
+          ? `只答对 ${judged.passed}/${judged.total} 题，没全部答对本局判负（不扣星）。`
+          : "未通过全部测试，本局判负（不扣星）。",
     );
     doneNow = get("SELECT * FROM arena_matches WHERE id=?", m.id);
   } else {
