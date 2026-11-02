@@ -1,5 +1,5 @@
-'use client';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+"use client";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   BookOpen,
   ArrowUp,
@@ -11,19 +11,19 @@ import {
   ShieldCheck,
   RotateCcw,
   FileText,
-} from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
   Select,
   SelectTrigger,
   SelectValue,
   SelectContent,
   SelectItem,
-} from '@/components/ui/select';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+} from "@/components/ui/select";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Table,
   TableHeader,
@@ -31,33 +31,33 @@ import {
   TableRow,
   TableCell,
   TableBody,
-} from '@/components/ui/table';
+} from "@/components/ui/table";
 const topics = [
-  '数据表示与处理',
-  '运算与表达式',
-  '赋值语句与赋值表达式',
-  '数据输入输出',
-  '顺序结构',
-  '选择结构和条件判断',
-  'if语句',
-  '选择结构的嵌套',
-  'switch多分支选择结构',
-  'while和do-while',
-  'for语句',
-  '循环嵌套结构',
-  'break与continue控制循环语句',
-  '一维数组',
-  '二维数组',
-  '字符数组',
-  '函数定义',
-  '函数调用',
-  '函数嵌套与递归调用',
-  '变量的作用域（局部变量和全局变量）',
-  '文件打开与关闭',
-  '文件的读写',
+  "数据表示与处理",
+  "运算与表达式",
+  "赋值语句与赋值表达式",
+  "数据输入输出",
+  "顺序结构",
+  "选择结构和条件判断",
+  "if语句",
+  "选择结构的嵌套",
+  "switch多分支选择结构",
+  "while和do-while",
+  "for语句",
+  "循环嵌套结构",
+  "break与continue控制循环语句",
+  "一维数组",
+  "二维数组",
+  "字符数组",
+  "函数定义",
+  "函数调用",
+  "函数嵌套与递归调用",
+  "变量的作用域（局部变量和全局变量）",
+  "文件打开与关闭",
+  "文件的读写",
 ];
-const modes = ['启发式答疑', '程序调试', '同类练习'];
-const levels = ['', '基础巩固', '进阶练习', '综合应用'];
+const modes = ["启发式答疑", "程序调试", "同类练习"];
+const levels = ["", "基础巩固", "进阶练习", "综合应用"];
 type User = { id: string; name: string; role: string };
 type Conversation = { id: string; topic: string; mode: string; title: string };
 type Message = { role: string; content: string };
@@ -186,7 +186,7 @@ type RankRow = {
   wins: number;
   losses: number;
   tier: string;
-  starsInTier: number;
+  tierIndex: number;
   scope: string;
 };
 type RankState = { classes: string[]; class: string; rows: RankRow[] };
@@ -195,12 +195,57 @@ type ArenaSummary = {
   wins: number;
   losses: number;
   tier: string;
-  starsInTier: number;
+  tierIndex: number;
+  top?: boolean;
   scope: string;
+};
+type PromoQuestion = {
+  topic: string;
+  level: number;
+  title: string;
+  description: string;
+  stdin_example: string;
+  expected: string;
+};
+type PromotionView = {
+  id: number;
+  tier: number;
+  tierName: string;
+  status: "play" | "over";
+  correct: number;
+  wrong: number;
+  need: number;
+  total: number;
+  index: number;
+  question: PromoQuestion | null;
+  result: string;
+  promoted: boolean;
+  newTier: string;
+  judge?: {
+    passed: number;
+    total: number;
+    stage: string;
+    message: string;
+    detail: {
+      in: string;
+      out: string;
+      ok: boolean;
+      actual?: string;
+      note?: string;
+    }[];
+  };
+};
+type PromotionInfo = {
+  need: number;
+  stars: number;
+  top: boolean;
+  canStart: boolean;
+  promotion: PromotionView | null;
+  last: PromotionView | null;
 };
 type ArenaMatch = {
   id: number;
-  status: 'wait' | 'play' | 'over';
+  status: "wait" | "play" | "over";
   ai: boolean;
   waited: number;
   aiLeft: number | null;
@@ -248,7 +293,12 @@ type ArenaMatch = {
     }[];
   };
 };
-type ArenaState = { rank: ArenaSummary; match: ArenaMatch | null };
+type ArenaState = {
+  rank: ArenaSummary;
+  match: ArenaMatch | null;
+  promotionInfo?: PromotionInfo | null;
+  promotion?: PromotionView | null;
+};
 type ArenaArchive = {
   questions: Record<string, unknown>[];
   matches: {
@@ -265,7 +315,7 @@ type ArenaArchive = {
 };
 function parseActions(detail: string): WBAction[] {
   try {
-    const v: unknown = JSON.parse(detail || '[]');
+    const v: unknown = JSON.parse(detail || "[]");
     return Array.isArray(v) ? (v as WBAction[]) : [];
   } catch {
     return [];
@@ -273,26 +323,26 @@ function parseActions(detail: string): WBAction[] {
 }
 async function api<T>(
   path: string,
-  method = 'GET',
+  method = "GET",
   data?: unknown,
 ): Promise<T> {
-  const r = await fetch('/api' + path, {
+  const r = await fetch("/api" + path, {
     method,
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-Classroom-Request': '1' },
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-Classroom-Request": "1" },
     ...(data !== undefined ? { body: JSON.stringify(data) } : {}),
   });
   const value = (await r.json()) as T & { error?: string };
   if (!r.ok) {
-    if (r.status === 401 && path !== '/login')
-      window.dispatchEvent(new Event('session-expired'));
-    throw Error(value.error || '请求失败，请重试。');
+    if (r.status === 401 && path !== "/login")
+      window.dispatchEvent(new Event("session-expired"));
+    throw Error(value.error || "请求失败，请重试。");
   }
   return value;
 }
 function formatTime(ms: number) {
   const d = new Date(ms),
-    p = (n: number) => String(n).padStart(2, '0');
+    p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function Choice({
@@ -334,9 +384,9 @@ function MessageText({ text }: { text: string }) {
   return (
     <div className="message-text">
       {text.split(/(```[\s\S]*?```)/g).map((part, i) =>
-        part.startsWith('```') ? (
+        part.startsWith("```") ? (
           <pre key={i}>
-            <code>{part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '')}</code>
+            <code>{part.replace(/^```[^\n]*\n?/, "").replace(/```$/, "")}</code>
           </pre>
         ) : (
           <span key={i}>{part}</span>
@@ -348,11 +398,11 @@ function MessageText({ text }: { text: string }) {
 function WorkbenchCard({ action }: { action: WBAction }) {
   const q = action.data?.question,
     student = action.data?.student;
-  if (action.type === 'question' && q)
+  if (action.type === "question" && q)
     return (
       <div className="wb-card">
         <p className="wb-card-title">
-          {q.ai ? 'AI 原创题' : '题库原创练习'} · {q.topic}
+          {q.ai ? "AI 原创题" : "题库原创练习"} · {q.topic}
         </p>
         <p>{q.text}</p>
         {q.code ? (
@@ -376,13 +426,13 @@ function WorkbenchCard({ action }: { action: WBAction }) {
         </details>
       </div>
     );
-  if (action.type === 'pick_student' && student)
+  if (action.type === "pick_student" && student)
     return (
       <div className="wb-card picked">
         🎯 已抽中学生：<b>{student.name}</b>（学号 {student.id}）
       </div>
     );
-  if (action.type === 'knowledge_list' && action.data?.items?.length)
+  if (action.type === "knowledge_list" && action.data?.items?.length)
     return (
       <div className="wb-card">
         {action.data.items.map((item) => (
@@ -397,21 +447,21 @@ function WorkbenchCard({ action }: { action: WBAction }) {
 export default function Home() {
   const [user, setUser] = useState<User | null>(null),
     [checking, setChecking] = useState(true),
-    [tab, setTab] = useState('chat');
-  const [error, setError] = useState(''),
-    [notice, setNotice] = useState(''),
+    [tab, setTab] = useState("chat");
+  const [error, setError] = useState(""),
+    [notice, setNotice] = useState(""),
     [pending, setPending] = useState(false);
   const [status, setStatus] = useState<{
     connected: boolean;
     ready: boolean;
     model: string;
   } | null>(null);
-  const [topic, setTopic] = useState('运算与表达式'),
+  const [topic, setTopic] = useState("运算与表达式"),
     [mode, setMode] = useState(modes[0]);
   const [conversations, setConversations] = useState<Conversation[]>([]),
     [active, setActive] = useState<Conversation | null>(null),
     [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState(''),
+  const [input, setInput] = useState(""),
     [sending, setSending] = useState(false),
     [loadingConversation, setLoadingConversation] = useState(false),
     [queuePos, setQueuePos] = useState(0);
@@ -422,28 +472,31 @@ export default function Home() {
     [homework, setHomework] = useState<HomeworkFile[]>([]),
     [homeworkPreview, setHomeworkPreview] = useState<HomeworkFile | null>(null);
   const [submissions, setSubmissions] = useState<Submission[]>([]),
-    [codeText, setCodeText] = useState(''),
-    [codeTitle, setCodeTitle] = useState(''),
-    [codeFilter, setCodeFilter] = useState(''),
+    [codeText, setCodeText] = useState(""),
+    [codeTitle, setCodeTitle] = useState(""),
+    [codeFilter, setCodeFilter] = useState(""),
     [openCode, setOpenCode] = useState(0),
-    [runInput, setRunInput] = useState(''),
+    [runInput, setRunInput] = useState(""),
     [runResult, setRunResult] = useState<RunResult | null>(null),
     [codeLock, setCodeLock] = useState(0);
   const [question, setQuestion] = useState<Question | null>(null),
-    [answer, setAnswer] = useState(''),
+    [answer, setAnswer] = useState(""),
     [result, setResult] = useState<Result | null>(null),
-    [practiceTopic, setPracticeTopic] = useState('运算与表达式');
+    [practiceTopic, setPracticeTopic] = useState("运算与表达式");
   const [kb, setKb] = useState<KnowledgeState | null>(null),
-    [wbClass, setWbClass] = useState(''),
-    [wbCourse, setWbCourse] = useState(''),
+    [wbClass, setWbClass] = useState(""),
+    [wbCourse, setWbCourse] = useState(""),
     [wbMessages, setWbMessages] = useState<WBMessage[]>([]),
-    [wbInput, setWbInput] = useState(''),
+    [wbInput, setWbInput] = useState(""),
     [wbSending, setWbSending] = useState(false);
   const [rank, setRank] = useState<RankState | null>(null),
-    [rankClass, setRankClass] = useState(''),
+    [rankClass, setRankClass] = useState(""),
     [arena, setArena] = useState<ArenaState | null>(null),
     [arenaCode, setArenaCode] = useState(
-      '#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n',
+      "#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n",
+    ),
+    [promoCode, setPromoCode] = useState(
+      "#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n",
     ),
     [arenaBusy, setArenaBusy] = useState(false);
   const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null),
@@ -464,51 +517,51 @@ export default function Home() {
     requestVersion = useRef(0);
   async function refresh() {
     const [c, m, p] = await Promise.all([
-      api<Conversation[]>('/conversations'),
-      api<Mistake[]>('/mistakes'),
-      api<Progress[]>('/progress'),
+      api<Conversation[]>("/conversations"),
+      api<Mistake[]>("/mistakes"),
+      api<Progress[]>("/progress"),
     ]);
     setConversations(c);
     setMistakes(m);
     setProgress(p);
     // 刷新页面后也能知道有没有进行中的排位赛（有则锁定其他页面）。
-    if (user?.role === 'student')
-      void api<ArenaState>('/arena/status')
+    if (user?.role === "student")
+      void api<ArenaState>("/arena/status")
         .then(setArena)
         .catch(() => {});
   }
   async function checkModel() {
-    setStatus(await api('/status'));
+    setStatus(await api("/status"));
   }
   async function loadModelConfigs() {
-    if (user?.role === 'teacher')
-      setModelConfigs(await api<ModelConfig[]>('/teacher/models'));
+    if (user?.role === "teacher")
+      setModelConfigs(await api<ModelConfig[]>("/teacher/models"));
   }
   async function loadHomework() {
-    const files = await api<HomeworkFile[]>('/homework');
+    const files = await api<HomeworkFile[]>("/homework");
     setHomework(files);
     setHomeworkPreview((current) =>
       current && files.some((file) => file.name === current.name)
         ? current
-        : files.find((file) => file.type === 'pdf') || null,
+        : files.find((file) => file.type === "pdf") || null,
     );
   }
   async function loadSubmissions() {
-    setSubmissions(await api<Submission[]>('/submissions'));
+    setSubmissions(await api<Submission[]>("/submissions"));
   }
   async function loadKnowledge(cls = wbClass) {
     const state = await api<KnowledgeState>(
-      '/teacher/knowledge?class=' + encodeURIComponent(cls || ''),
+      "/teacher/knowledge?class=" + encodeURIComponent(cls || ""),
     );
     setKb(state);
     setWbCourse(state.course);
     if (!cls && state.classes[0]) setWbClass(state.classes[0]);
   }
   async function loadWorkbench() {
-    setWbMessages(await api<WBMessage[]>('/workbench/history'));
+    setWbMessages(await api<WBMessage[]>("/workbench/history"));
   }
   async function toggleKnowledge(topic: string, learned: boolean) {
-    await api('/teacher/knowledge', 'POST', {
+    await api("/teacher/knowledge", "POST", {
       class: wbClass,
       course: wbCourse,
       topic,
@@ -521,9 +574,9 @@ export default function Home() {
     const value = wbInput.trim();
     if (!value || wbSending) return;
     setWbSending(true);
-    setError('');
+    setError("");
     try {
-      const r = await api<WBChatResult>('/workbench/chat', 'POST', {
+      const r = await api<WBChatResult>("/workbench/chat", "POST", {
         message: value,
         class: wbClass,
         course: wbCourse,
@@ -531,17 +584,17 @@ export default function Home() {
       const now = Date.now();
       setWbMessages((current) => [
         ...current,
-        { id: now, role: 'user', content: value, detail: '', created: now },
+        { id: now, role: "user", content: value, detail: "", created: now },
         {
           id: now + 1,
-          role: 'assistant',
+          role: "assistant",
           content: r.reply,
           detail: JSON.stringify(r.actions),
           created: now,
         },
       ]);
-      setWbInput('');
-      if (r.actions.some((a) => a.type === 'mark'))
+      setWbInput("");
+      if (r.actions.some((a) => a.type === "mark"))
         await loadKnowledge(wbClass);
     } catch (e) {
       setError((e as Error).message);
@@ -550,20 +603,22 @@ export default function Home() {
     }
   }
   async function loadRank(cls = rankClass) {
-    const r = await api<RankState>('/rank?class=' + encodeURIComponent(cls || ''));
+    const r = await api<RankState>(
+      "/rank?class=" + encodeURIComponent(cls || ""),
+    );
     setRank(r);
     if (!cls && r.class) setRankClass(r.class);
-    if (user?.role === 'teacher')
-      setArenaLog(await api<ArenaArchive>('/teacher/arena'));
+    if (user?.role === "teacher")
+      setArenaLog(await api<ArenaArchive>("/teacher/arena"));
   }
   async function loadArena() {
-    setArena(await api<ArenaState>('/arena/status'));
+    setArena(await api<ArenaState>("/arena/status"));
   }
   async function joinArena() {
     setArenaBusy(true);
-    setError('');
+    setError("");
     try {
-      setArena(await api<ArenaState>('/arena/join', 'POST', {}));
+      setArena(await api<ArenaState>("/arena/join", "POST", {}));
     } catch (e) {
       setError((e as Error).message);
       // 可能是页面状态陈旧（比如服务端已派 AI 结算）；拉一次最新状态。
@@ -575,7 +630,7 @@ export default function Home() {
   async function leaveArena() {
     setArenaBusy(true);
     try {
-      await api('/arena/leave', 'POST', {});
+      await api("/arena/leave", "POST", {});
       await loadArena();
     } finally {
       setArenaBusy(false);
@@ -585,9 +640,9 @@ export default function Home() {
     const match = arena?.match;
     if (!match || arenaBusy) return;
     setArenaBusy(true);
-    setError('');
+    setError("");
     try {
-      const r = await api<ArenaState>('/arena/answer', 'POST', {
+      const r = await api<ArenaState>("/arena/answer", "POST", {
         matchId: match.id,
         code: arenaCode,
       });
@@ -595,7 +650,60 @@ export default function Home() {
       setNotice(
         r.match?.judge
           ? `判定完成：${r.match.judge.message}`
-          : '代码已提交，等待判题。',
+          : "代码已提交，等待判题。",
+      );
+    } catch (e) {
+      setError((e as Error).message);
+      void loadArena().catch(() => {});
+    } finally {
+      setArenaBusy(false);
+    }
+  }
+  // 晋级赛：满 10 星可打，当前段位知识点题库随机 3 题，代码全通过算答对，对 2 题升段。
+  async function startPromotion() {
+    setArenaBusy(true);
+    setError("");
+    try {
+      const r = await api<{
+        rank: ArenaSummary;
+        promotion: PromotionView;
+        promotionInfo: PromotionInfo;
+      }>("/arena/promotion/start", "POST", {});
+      setArena((prev) => ({
+        ...(prev ?? { rank: r.rank, match: null }),
+        ...r,
+      }));
+      setPromoCode(
+        "#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n",
+      );
+    } catch (e) {
+      setError((e as Error).message);
+      void loadArena().catch(() => {});
+    } finally {
+      setArenaBusy(false);
+    }
+  }
+  async function submitPromotion() {
+    const p = arena?.promotion ?? arena?.promotionInfo?.promotion;
+    if (!p || p.status !== "play" || arenaBusy) return;
+    setArenaBusy(true);
+    setError("");
+    try {
+      const r = await api<{
+        rank: ArenaSummary;
+        promotion: PromotionView;
+        promotionInfo: PromotionInfo;
+      }>("/arena/promotion/answer", "POST", {
+        promotionId: p.id,
+        code: promoCode,
+      });
+      setArena((prev) => ({
+        ...(prev ?? { rank: r.rank, match: null }),
+        ...r,
+      }));
+      setNotice(`本题判定：${r.promotion.judge?.message ?? "完成"}`);
+      setPromoCode(
+        "#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n",
       );
     } catch (e) {
       setError((e as Error).message);
@@ -606,7 +714,7 @@ export default function Home() {
   }
   // 匹配中时自动刷新状态；约 20 秒没人入池，服务端会自动派同段位 AI 对手。
   useEffect(() => {
-    if (tab !== 'arena' || !arena?.match || arena.match.status !== 'wait')
+    if (tab !== "arena" || !arena?.match || arena.match.status !== "wait")
       return;
     const timer = setInterval(() => {
       void loadArena().catch(() => {});
@@ -622,7 +730,7 @@ export default function Home() {
     setClock(Date.now());
   }, [arena?.match]);
   useEffect(() => {
-    if (!arena?.match || arena.match.status === 'over') return;
+    if (!arena?.match || arena.match.status === "over") return;
     const timer = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [arena?.match?.id, arena?.match?.status]);
@@ -637,30 +745,30 @@ export default function Home() {
   // 倒计时走完（以服务端秒数为准）后，向服务端要一次结算结果。
   useEffect(() => {
     const m = arena?.match;
-    if (tab !== 'arena' || !m || m.status !== 'play' || matchLeft > 0)
-      return;
+    if (tab !== "arena" || !m || m.status !== "play" || matchLeft > 0) return;
     const timer = setTimeout(() => {
       void loadArena().catch(() => {});
     }, 1500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, arena?.match?.id, arena?.match?.status, matchLeft]);
-  // 对局没打完，学习对话/练习/作业等其他页面全部禁用，并强制停在排位赛页。
+  // 对局或晋级赛没打完，学习对话/练习/作业等其他页面全部禁用，并强制停在排位赛页。
+  const promoView = arena?.promotion ?? arena?.promotionInfo?.promotion ?? null;
+  const promoOpen = !!promoView && promoView.status === "play";
   const lockTabs =
-    user?.role === 'student' &&
-    !!arena?.match &&
-    arena.match.status !== 'over';
+    user?.role === "student" &&
+    ((!!arena?.match && arena.match.status !== "over") || promoOpen);
   useEffect(() => {
-    if (lockTabs && tab !== 'arena') setTab('arena');
+    if (lockTabs && tab !== "arena") setTab("arena");
   }, [lockTabs, tab]);
   async function submitCode() {
     lockCodeButtons();
-    const item = await api<Submission>('/submissions', 'POST', {
+    const item = await api<Submission>("/submissions", "POST", {
       code: codeText,
       title: codeTitle,
     });
     setSubmissions([item, ...submissions].slice(0, 200));
-    setCodeTitle('');
+    setCodeTitle("");
     setOpenCode(item.id);
     setNotice(
       `提交成功：${formatTime(item.created)} · 学号 ${item.user_id} · 姓名 ${item.name}。按钮停用 15 秒，避免重复提交。`,
@@ -669,8 +777,8 @@ export default function Home() {
   async function runCode() {
     lockCodeButtons();
     setRunResult(null);
-    setNotice('已发送，正在编译运行……按钮停用 15 秒，请耐心等待结果。');
-    const r = await api<RunResult>('/run', 'POST', {
+    setNotice("已发送，正在编译运行……按钮停用 15 秒，请耐心等待结果。");
+    const r = await api<RunResult>("/run", "POST", {
       code: codeText,
       stdin: runInput,
     });
@@ -678,23 +786,23 @@ export default function Home() {
     setNotice(
       r.ok
         ? r.hints?.length
-          ? '编译运行完成，但编译器有提醒，见下方。'
-          : '编译运行完成，结果见下方输出。'
-        : r.stage === '编译'
-          ? '编译没有通过，中文提示见下方。'
-          : '程序没有正常结束，中文提示见下方。',
+          ? "编译运行完成，但编译器有提醒，见下方。"
+          : "编译运行完成，结果见下方输出。"
+        : r.stage === "编译"
+          ? "编译没有通过，中文提示见下方。"
+          : "程序没有正常结束，中文提示见下方。",
     );
   }
   function readCodeFile(file?: File | null) {
     if (!file) return;
     if (file.size > 100 * 1024) {
-      setError('代码文件请控制在 100 KB 以内。');
+      setError("代码文件请控制在 100 KB 以内。");
       return;
     }
     void file
       .text()
       .then((text) => setCodeText(text))
-      .catch(() => setError('读取代码文件失败，请直接粘贴代码。'));
+      .catch(() => setError("读取代码文件失败，请直接粘贴代码。"));
   }
   function clearUser() {
     abort.current?.abort();
@@ -711,11 +819,11 @@ export default function Home() {
     setStatus(null);
     setHomework([]);
     setSubmissions([]);
-    setCodeText('');
-    setCodeTitle('');
+    setCodeText("");
+    setCodeTitle("");
     setHomeworkPreview(null);
-    setInput('');
-    setTab('chat');
+    setInput("");
+    setTab("chat");
   }
   const lockTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   function lockCodeButtons() {
@@ -739,17 +847,17 @@ export default function Home() {
     [],
   );
   useEffect(() => {
-    api<User>('/me')
+    api<User>("/me")
       .then(setUser)
       .catch(() => {})
       .finally(() => setChecking(false));
     const handler = () => {
       clearUser();
-      setError('登录已过期，请重新登录。');
+      setError("登录已过期，请重新登录。");
     };
-    window.addEventListener('session-expired', handler);
+    window.addEventListener("session-expired", handler);
     return () => {
-      window.removeEventListener('session-expired', handler);
+      window.removeEventListener("session-expired", handler);
       abort.current?.abort();
     };
   }, []);
@@ -759,35 +867,35 @@ export default function Home() {
       checkModel().catch((e) => setError(e.message));
       loadModelConfigs().catch((e) => setError(e.message));
       loadHomework().catch((e) => setError(e.message));
-      if (window.location.pathname === '/homework') setTab('homework');
+      if (window.location.pathname === "/homework") setTab("homework");
     }
   }, [user]);
   useEffect(() => {
-    end.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+    end.current?.scrollIntoView({ behavior: "auto", block: "end" });
   }, [messages]);
   async function uploadHomework(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
-    const input = form.elements.namedItem('homework-file') as HTMLInputElement;
+    const input = form.elements.namedItem("homework-file") as HTMLInputElement;
     const file = input.files?.[0];
-    if (!file) throw Error('请选择作业文件。');
+    if (!file) throw Error("请选择作业文件。");
     const data = new FormData();
-    data.append('file', file);
-    const r = await fetch('/api/teacher/homework', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'X-Classroom-Request': '1' },
+    data.append("file", file);
+    const r = await fetch("/api/teacher/homework", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-Classroom-Request": "1" },
       body: data,
     });
     const value = (await r.json()) as { error?: string };
-    if (!r.ok) throw Error(value.error || '上传失败，请重试。');
+    if (!r.ok) throw Error(value.error || "上传失败，请重试。");
     form.reset();
     await loadHomework();
-    setNotice('作业上传成功，学生刷新页面后即可查看。');
+    setNotice("作业上传成功，学生刷新页面后即可查看。");
   }
   async function act(fn: () => Promise<void>) {
-    setError('');
-    setNotice('');
+    setError("");
+    setNotice("");
     setPending(true);
     try {
       await fn();
@@ -802,9 +910,9 @@ export default function Home() {
     const f = new FormData(e.currentTarget);
     await act(async () => {
       setUser(
-        await api<User>('/login', 'POST', {
-          id: f.get('id'),
-          password: f.get('password'),
+        await api<User>("/login", "POST", {
+          id: f.get("id"),
+          password: f.get("password"),
         }),
       );
     });
@@ -813,22 +921,22 @@ export default function Home() {
     requestVersion.current++;
     setActive(null);
     setMessages([]);
-    setInput('');
-    setError('');
-    setNotice('');
+    setInput("");
+    setError("");
+    setNotice("");
     setLoadingConversation(false);
   }
   async function openConversation(c: Conversation) {
     const version = ++requestVersion.current;
     setLoadingConversation(true);
     await act(async () => {
-      const data = await api<Message[]>('/conversations/' + c.id);
+      const data = await api<Message[]>("/conversations/" + c.id);
       if (version !== requestVersion.current) return;
       setActive(c);
       setTopic(c.topic);
       setMode(c.mode);
       setMessages(data);
-      setInput('');
+      setInput("");
     });
     if (version === requestVersion.current) setLoadingConversation(false);
   }
@@ -836,8 +944,8 @@ export default function Home() {
     e.preventDefault();
     if (!input.trim() || streaming.current || loadingConversation) return;
     streaming.current = true;
-    setError('');
-    setNotice('');
+    setError("");
+    setNotice("");
     setSending(true);
     const content = input.trim(),
       prior = messages,
@@ -846,25 +954,25 @@ export default function Home() {
     try {
       let c = active;
       if (!c) {
-        c = await api<Conversation>('/conversations', 'POST', {
+        c = await api<Conversation>("/conversations", "POST", {
           topic: chatTopic,
           mode,
         });
         setActive(c);
       }
-      setInput('');
+      setInput("");
       setMessages([
         ...prior,
-        { role: 'user', content },
-        { role: 'assistant', content: '' },
+        { role: "user", content },
+        { role: "assistant", content: "" },
       ]);
       abort.current = new AbortController();
-      const r = await fetch('/api/chat', {
-        method: 'POST',
-        credentials: 'same-origin',
+      const r = await fetch("/api/chat", {
+        method: "POST",
+        credentials: "same-origin",
         headers: {
-          'Content-Type': 'application/json',
-          'X-Classroom-Request': '1',
+          "Content-Type": "application/json",
+          "X-Classroom-Request": "1",
         },
         body: JSON.stringify({ conversationId: c.id, content }),
         signal: abort.current.signal,
@@ -872,50 +980,50 @@ export default function Home() {
       if (!r.ok) {
         const data = (await r.json()) as { error: string };
         if (r.status === 401)
-          window.dispatchEvent(new Event('session-expired'));
+          window.dispatchEvent(new Event("session-expired"));
         throw Error(data.error);
       }
-      if (!r.body) throw Error('响应为空。');
+      if (!r.body) throw Error("响应为空。");
       const reader = r.body.getReader(),
         decoder = new TextDecoder();
-      let buffer = '',
-        text = '';
+      let buffer = "",
+        text = "";
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         let i;
-        while ((i = buffer.indexOf('\n')) >= 0) {
+        while ((i = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, i);
           buffer = buffer.slice(i + 1);
           if (!line) continue;
           const event = JSON.parse(line);
-          if (event.type === 'error') throw Error(event.message);
-          if (event.type === 'done') completed = true;
-          if (event.type === 'queue') {
+          if (event.type === "error") throw Error(event.message);
+          if (event.type === "done") completed = true;
+          if (event.type === "queue") {
             setQueuePos(event.position);
             setNotice(
               `模型忙，你在排队中（前面还有 ${event.position - 1} 位同学）。`,
             );
           }
-          if (event.type === 'delta') {
+          if (event.type === "delta") {
             text += event.text;
             setMessages([
               ...prior,
-              { role: 'user', content },
-              { role: 'assistant', content: text },
+              { role: "user", content },
+              { role: "assistant", content: text },
             ]);
           }
         }
       }
-      if (!completed) throw Error('回复中断，本轮尚未确认保存。');
+      if (!completed) throw Error("回复中断，本轮尚未确认保存。");
       await refresh();
     } catch (e) {
       if (version !== requestVersion.current) return;
       setError(
-        (e as Error).name === 'AbortError'
-          ? '已停止生成。'
-          : '本轮发送失败：' + (e as Error).message,
+        (e as Error).name === "AbortError"
+          ? "已停止生成。"
+          : "本轮发送失败：" + (e as Error).message,
       );
       setInput(content);
       setMessages(prior);
@@ -930,10 +1038,10 @@ export default function Home() {
     await act(async () => {
       setQuestion(
         await api<Question>(
-          '/practice?topic=' + encodeURIComponent(practiceChoice),
+          "/practice?topic=" + encodeURIComponent(practiceChoice),
         ),
       );
-      setAnswer('');
+      setAnswer("");
       setResult(null);
     });
   }
@@ -1007,7 +1115,7 @@ export default function Home() {
               </p>
             )}
             <Button type="submit" disabled={pending} className="login-button">
-              {pending ? '正在登录…' : '登录学习室'}{' '}
+              {pending ? "正在登录…" : "登录学习室"}{" "}
               <ArrowUp className="rotate-90" />
             </Button>
             <p className="privacy">
@@ -1037,7 +1145,7 @@ export default function Home() {
             disabled={sending || pending}
             onClick={() =>
               act(async () => {
-                await api('/logout', 'POST', {});
+                await api("/logout", "POST", {});
                 clearUser();
               })
             }
@@ -1059,14 +1167,14 @@ export default function Home() {
             onClick={() => act(checkModel)}
             className="model-status"
           >
-            <span className={'status-dot ' + (status?.ready ? 'online' : '')} />
+            <span className={"status-dot " + (status?.ready ? "online" : "")} />
             {status === null
-              ? '正在检查模型'
+              ? "正在检查模型"
               : status.ready
-                ? '本地模型已连接'
+                ? "本地模型已连接"
                 : status.connected
-                  ? '模型待配置'
-                  : '模型待连接'}
+                  ? "模型待配置"
+                  : "模型待连接"}
             <RotateCcw size={14} />
           </Button>
         </div>
@@ -1075,21 +1183,21 @@ export default function Home() {
           onValueChange={(v) => {
             if (!sending && !loadingConversation) {
               setTab(String(v));
-              setError('');
-              setNotice('');
-              if (v === 'teacher')
+              setError("");
+              setNotice("");
+              if (v === "teacher")
                 act(async () =>
-                  setRecords(await api<Records>('/teacher/records')),
+                  setRecords(await api<Records>("/teacher/records")),
                 );
-              if (v === 'homework') act(loadHomework);
-              if (v === 'code') act(loadSubmissions);
-              if (v === 'ai' && !kb)
+              if (v === "homework") act(loadHomework);
+              if (v === "code") act(loadSubmissions);
+              if (v === "ai" && !kb)
                 void act(async () => {
                   await loadKnowledge();
                   await loadWorkbench();
                 });
-              if (v === 'rank') void act(() => loadRank());
-              if (v === 'arena') void act(loadArena);
+              if (v === "rank") void act(() => loadRank());
+              if (v === "arena") void act(loadArena);
             }
           }}
         >
@@ -1115,17 +1223,17 @@ export default function Home() {
             <TabsTrigger value="rank" disabled={sending || lockTabs}>
               段位排名
             </TabsTrigger>
-            {user.role === 'student' && (
+            {user.role === "student" && (
               <TabsTrigger value="arena" disabled={sending}>
                 排位赛
               </TabsTrigger>
             )}
-            {user.role === 'teacher' && (
+            {user.role === "teacher" && (
               <TabsTrigger value="teacher" disabled={sending}>
                 教师概览
               </TabsTrigger>
             )}
-            {user.role === 'teacher' && (
+            {user.role === "teacher" && (
               <TabsTrigger value="ai" disabled={sending}>
                 AI工作台
               </TabsTrigger>
@@ -1165,8 +1273,8 @@ export default function Home() {
                       variant="ghost"
                       disabled={sending || loadingConversation}
                       className={
-                        'history-item ' +
-                        (active?.id === c.id ? 'selected' : '')
+                        "history-item " +
+                        (active?.id === c.id ? "selected" : "")
                       }
                       key={c.id}
                       onClick={() => openConversation(c)}
@@ -1219,9 +1327,9 @@ export default function Home() {
                       </p>
                       <div className="starter-prompts">
                         {[
-                          'i < 10 和 i <= 10，循环次数差在哪里？',
-                          '我的程序结果不对，应该从哪里开始检查？',
-                          '给我一道当前知识点的基础练习，先别给答案。',
+                          "i < 10 和 i <= 10，循环次数差在哪里？",
+                          "我的程序结果不对，应该从哪里开始检查？",
+                          "给我一道当前知识点的基础练习，先别给答案。",
                         ].map((text) => (
                           <Button
                             variant="outline"
@@ -1236,43 +1344,43 @@ export default function Home() {
                     </div>
                   ) : (
                     messages.map((m, i) => (
-                      <article className={'message ' + m.role} key={i}>
+                      <article className={"message " + m.role} key={i}>
                         <div className="message-label">
-                          {m.role === 'user' ? '你' : '学习助手'}
-                          {m.role === 'assistant' &&
+                          {m.role === "user" ? "你" : "学习助手"}
+                          {m.role === "assistant" &&
                           sending &&
                           i === messages.length - 1
                             ? queuePos
                               ? ` · 排队中，前面还有 ${queuePos} 人`
-                              : ' · 正在思考 / 生成'
-                            : ''}
+                              : " · 正在思考 / 生成"
+                            : ""}
                         </div>
                         <MessageText
                           text={
                             m.content ||
                             (queuePos
                               ? `你在排队中，前面还有 ${queuePos} 位同学，轮到你会自动开始。`
-                              : '等待本地模型回复…')
+                              : "等待本地模型回复…")
                           }
                         />
-                        {m.role === 'assistant' && !sending && (
+                        {m.role === "assistant" && !sending && (
                           <Button
                             variant="ghost"
                             className="save-note"
                             disabled={pending}
                             onClick={() =>
                               act(async () => {
-                                await api('/mistakes', 'POST', {
+                                await api("/mistakes", "POST", {
                                   topic: active?.topic || chatTopic,
                                   note: (
-                                    (messages[i - 1]?.content || '') +
-                                    '\n\n' +
+                                    (messages[i - 1]?.content || "") +
+                                    "\n\n" +
                                     m.content
                                   ).slice(0, 3000),
                                 });
                                 await refresh();
                                 setNotice(
-                                  '已加入错题本，可在“我的错题”中复习。',
+                                  "已加入错题本，可在“我的错题”中复习。",
                                 );
                               })
                             }
@@ -1296,7 +1404,7 @@ export default function Home() {
                     disabled={sending || loadingConversation}
                     onKeyDown={(e) => {
                       if (
-                        e.key === 'Enter' &&
+                        e.key === "Enter" &&
                         (e.ctrlKey || e.metaKey) &&
                         !e.nativeEvent.isComposing
                       ) {
@@ -1347,7 +1455,7 @@ export default function Home() {
                   刷新作业
                 </Button>
               </div>
-              {user.role === 'teacher' && (
+              {user.role === "teacher" && (
                 <form
                   className="homework-upload"
                   onSubmit={(e) => act(() => uploadHomework(e))}
@@ -1380,14 +1488,14 @@ export default function Home() {
                         <div>
                           <strong>{file.name}</strong>
                           <small>
-                            {file.type.toUpperCase()} ·{' '}
+                            {file.type.toUpperCase()} ·{" "}
                             {file.size < 1024 * 1024
                               ? `${Math.ceil(file.size / 1024)} KB`
                               : `${(file.size / 1024 / 1024).toFixed(1)} MB`}
                           </small>
                         </div>
                         <span className="homework-actions">
-                          {file.type === 'pdf' && (
+                          {file.type === "pdf" && (
                             <Button
                               variant="outline"
                               onClick={() => setHomeworkPreview(file)}
@@ -1402,7 +1510,7 @@ export default function Home() {
                           >
                             下载
                           </a>
-                          {user.role === 'teacher' && (
+                          {user.role === "teacher" && (
                             <Button
                               variant="ghost"
                               disabled={pending}
@@ -1411,13 +1519,13 @@ export default function Home() {
                                   `确定删除「${file.name}」？学生将无法再查看此作业。`,
                                 ) &&
                                 act(async () => {
-                                  await api('/teacher/homework', 'DELETE', {
+                                  await api("/teacher/homework", "DELETE", {
                                     name: file.name,
                                   });
                                   if (homeworkPreview?.name === file.name)
                                     setHomeworkPreview(null);
                                   await loadHomework();
-                                  setNotice('作业已删除。');
+                                  setNotice("作业已删除。");
                                 })
                               }
                             >
@@ -1491,7 +1599,7 @@ export default function Home() {
                     type="submit"
                     disabled={pending || !codeText.trim() || codeLock > 0}
                   >
-                    {codeLock > 0 ? `提交代码（${codeLock} 秒）` : '提交代码'}
+                    {codeLock > 0 ? `提交代码（${codeLock} 秒）` : "提交代码"}
                   </Button>
                   <Button
                     type="button"
@@ -1501,7 +1609,7 @@ export default function Home() {
                   >
                     {codeLock > 0
                       ? `在线编译运行（${codeLock} 秒）`
-                      : '在线编译运行'}
+                      : "在线编译运行"}
                   </Button>
                   <small>
                     可粘贴代码或选 .c / .txt 文件；单条最多 20000
@@ -1525,13 +1633,13 @@ export default function Home() {
                 </div>
               </form>
               {runResult && (
-                <div className={`run-result ${runResult.ok ? 'ok' : 'fail'}`}>
+                <div className={`run-result ${runResult.ok ? "ok" : "fail"}`}>
                   <h3>
-                    {runResult.stage === '编译'
-                      ? '编译没有通过'
+                    {runResult.stage === "编译"
+                      ? "编译没有通过"
                       : runResult.ok
-                        ? '编译运行完成'
-                        : `运行未正常结束（退出码 ${runResult.exit ?? '—'}）`}
+                        ? "编译运行完成"
+                        : `运行未正常结束（退出码 ${runResult.exit ?? "—"}）`}
                   </h3>
                   {!!runResult.hints?.length && (
                     <ul className="run-hints">
@@ -1554,7 +1662,7 @@ export default function Home() {
                   )}
                 </div>
               )}
-              {user.role === 'teacher' && (
+              {user.role === "teacher" && (
                 <div className="submission-filter">
                   <Input
                     value={codeFilter}
@@ -1592,16 +1700,16 @@ export default function Home() {
                                 setOpenCode(openCode === s.id ? 0 : s.id)
                               }
                             >
-                              {openCode === s.id ? '收起代码' : '查看代码'}
+                              {openCode === s.id ? "收起代码" : "查看代码"}
                             </Button>
                             <Button
                               variant="ghost"
                               onClick={() =>
                                 void navigator.clipboard
                                   .writeText(s.code)
-                                  .then(() => setNotice('代码已复制。'))
+                                  .then(() => setNotice("代码已复制。"))
                                   .catch(() =>
-                                    setError('复制失败，请手动选中代码。'),
+                                    setError("复制失败，请手动选中代码。"),
                                   )
                               }
                             >
@@ -1615,11 +1723,11 @@ export default function Home() {
                                   `确定删除 ${s.name}（${s.user_id}）在 ${formatTime(s.created)} 的提交？`,
                                 ) &&
                                 act(async () => {
-                                  await api(`/submissions/${s.id}`, 'DELETE');
+                                  await api(`/submissions/${s.id}`, "DELETE");
                                   setSubmissions(
                                     submissions.filter((x) => x.id !== s.id),
                                   );
-                                  setNotice('提交记录已删除。');
+                                  setNotice("提交记录已删除。");
                                 })
                               }
                             >
@@ -1671,9 +1779,9 @@ export default function Home() {
               ) : (
                 <div className="question">
                   <span className="topic-label">
-                    {question.topic} · {levels[question.level]} ·{' '}
-                    {question.open ? '程序阅读题' : '原创选择题'}
-                    {question.repeated ? ' · 复习题' : ''}
+                    {question.topic} · {levels[question.level]} ·{" "}
+                    {question.open ? "程序阅读题" : "原创选择题"}
+                    {question.repeated ? " · 复习题" : ""}
                   </span>
                   <h3>{question.text}</h3>
                   {question.code ? (
@@ -1717,7 +1825,7 @@ export default function Home() {
                       onClick={() =>
                         act(async () => {
                           setResult(
-                            await api<Result>('/practice', 'POST', {
+                            await api<Result>("/practice", "POST", {
                               ticket: question.ticket,
                               answer,
                             }),
@@ -1731,10 +1839,10 @@ export default function Home() {
                   ) : (
                     <div className="result" role="status">
                       <h3>
-                        {result.correct ? '回答正确' : '再看一下这个知识点'}
+                        {result.correct ? "回答正确" : "再看一下这个知识点"}
                       </h3>
                       <p>
-                        {question.open ? '参考答案：' : '答案：'}
+                        {question.open ? "参考答案：" : "答案："}
                         {result.answer}。{result.explanation}
                       </p>
                       {!result.correct && <p>本题已自动加入错题本。</p>}
@@ -1765,7 +1873,7 @@ export default function Home() {
               ) : (
                 mistakes.map((m) => (
                   <article
-                    className={'mistake ' + (m.resolved ? 'resolved' : '')}
+                    className={"mistake " + (m.resolved ? "resolved" : "")}
                     key={m.id}
                   >
                     <div className="section-heading">
@@ -1775,7 +1883,7 @@ export default function Home() {
                         disabled={pending}
                         onClick={() =>
                           act(async () => {
-                            await api('/mistakes/' + m.id, 'PATCH', {
+                            await api("/mistakes/" + m.id, "PATCH", {
                               resolved: !m.resolved,
                             });
                             await refresh();
@@ -1788,7 +1896,7 @@ export default function Home() {
                             已掌握 · 标为待复习
                           </>
                         ) : (
-                          '标记已掌握'
+                          "标记已掌握"
                         )}
                       </Button>
                     </div>
@@ -1807,7 +1915,7 @@ export default function Home() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    {['知识点', '当前练习层级', '完成题次', '答对题次'].map(
+                    {["知识点", "当前练习层级", "完成题次", "答对题次"].map(
                       (t) => (
                         <TableHead key={t}>{t}</TableHead>
                       ),
@@ -1831,16 +1939,25 @@ export default function Home() {
             <section className="content-panel">
               <h2>段位排名</h2>
               <div className="rank-legend">
-                <span className="tier-badge tier-青铜">青铜</span>知识点 1–4（数据表示、运算与表达式、赋值、输入输出） ·
-                <span className="tier-badge tier-白银">白银</span>知识点 5–9（顺序与选择结构、if、switch） ·
-                <span className="tier-badge tier-铂金">铂金</span>知识点 10–13（循环结构） ·
-                <span className="tier-badge tier-钻石">钻石</span>知识点 14–16（数组） ·
-                <span className="tier-badge tier-王者">王者</span>知识点 17–22（函数、作用域、文件）
+                <span className="tier-badge tier-青铜">青铜</span>知识点
+                1–4（数据表示、运算与表达式、赋值、输入输出） ·
+                <span className="tier-badge tier-白银">白银</span>知识点
+                5–9（顺序与选择结构、if、switch） ·
+                <span className="tier-badge tier-铂金">铂金</span>知识点
+                10–13（循环结构） ·
+                <span className="tier-badge tier-钻石">钻石</span>知识点
+                14–16（数组） ·
+                <span className="tier-badge tier-王者">王者</span>知识点
+                17–22（函数、作用域、文件）
               </div>
               <p className="muted">
-                段位按考纲知识点掌握程度划分，每段 1–5 星；初始星位按站内学习折算（练习判对、提交代码、对话、错题、在线运行），只升不降；排位赛胜利 +1 星，失败不扣星。
+                段位按考纲知识点划分：所有学生都从青铜开始，初始星位按站内学习折算（练习判对、提交代码、对话、错题、在线运行），排位赛每胜一场再
+                +1 星、失败不扣星，星数不设上限；升段只能打晋级赛——当前段位满 10
+                星即可参加，从该段位知识点题库随机抽 3
+                题，代码通过全部测试用例算答对，答对 2 题升一段并把星数重置为 1
+                星，晋级失败扣 1 星。
               </p>
-              {user.role === 'teacher' && rank?.classes.length ? (
+              {user.role === "teacher" && rank?.classes.length ? (
                 <Choice
                   label="班级"
                   value={rankClass}
@@ -1855,17 +1972,23 @@ export default function Home() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      {['名次', '段位', '学号', '姓名', '胜', '负', '总星数'].map(
-                        (t) => (
-                          <TableHead key={t}>{t}</TableHead>
-                        ),
-                      )}
+                      {[
+                        "名次",
+                        "段位",
+                        "学号",
+                        "姓名",
+                        "胜",
+                        "负",
+                        "总星数",
+                      ].map((t) => (
+                        <TableHead key={t}>{t}</TableHead>
+                      ))}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {(() => {
                       const mine =
-                        user.role === 'student'
+                        user.role === "student"
                           ? rank.rows.find((r) => r.id === user.id)
                           : null;
                       const ordered = mine
@@ -1874,13 +1997,14 @@ export default function Home() {
                       return ordered.map((r) => (
                         <TableRow
                           key={r.id}
-                          className={r.id === user.id ? 'rank-me' : ''}
+                          className={r.id === user.id ? "rank-me" : ""}
                         >
                           <TableCell>{r.rank}</TableCell>
                           <TableCell>
                             <span className={`tier-badge tier-${r.tier}`}>
                               {r.tier}
-                            </span>{'★'.repeat(r.starsInTier)}
+                            </span>{" "}
+                            {r.stars} 星
                           </TableCell>
                           <TableCell>{r.id}</TableCell>
                           <TableCell>{r.name}</TableCell>
@@ -1896,21 +2020,22 @@ export default function Home() {
               {rank && !rank.rows.length && (
                 <p className="empty-state">这个班级还没有学生账号。</p>
               )}
-              {user.role === 'teacher' && arenaLog && (
+              {user.role === "teacher" && arenaLog && (
                 <details className="arena-log">
                   <summary>
-                    排位对局存档（最近 {arenaLog.matches.length} 场，题目与代码均已入库）
+                    排位对局存档（最近 {arenaLog.matches.length}{" "}
+                    场，题目与代码均已入库）
                   </summary>
                   <ul>
                     {arenaLog.matches.map((m) => (
                       <li key={m.id}>
-                        {new Date(m.created).toLocaleString()} · {m.user_a} vs{' '}
-                        {m.ai ? 'AI 对手' : m.user_b} · 题目 #{m.question_id} ·{' '}
-                        {m.status === 'over'
+                        {new Date(m.created).toLocaleString()} · {m.user_a} vs{" "}
+                        {m.ai ? "AI 对手" : m.user_b} · 题目 #{m.question_id} ·{" "}
+                        {m.status === "over"
                           ? m.winner
                             ? `胜者 ${m.winner}`
-                            : '平局/无人过关'
-                          : '进行中'}
+                            : "平局/无人过关"
+                          : "进行中"}
                       </li>
                     ))}
                   </ul>
@@ -1918,7 +2043,7 @@ export default function Home() {
               )}
             </section>
           </TabsContent>
-          {user.role === 'student' && (
+          {user.role === "student" && (
             <TabsContent value="arena">
               <section className="content-panel">
                 <h2>排位赛</h2>
@@ -1928,65 +2053,92 @@ export default function Home() {
                     <span className={`tier-badge tier-${arena.rank.tier}`}>
                       {arena.rank.tier}
                     </span>
-                    {'★'.repeat(arena.rank.starsInTier)}（累计 {arena.rank.stars} 星 ·{' '}
-                    {arena.rank.wins} 胜 {arena.rank.losses} 负）
+                    {arena.rank.stars} 星（{arena.rank.wins} 胜{" "}
+                    {arena.rank.losses} 负
+                    {arena.rank.top
+                      ? "，已是最高段位"
+                      : `，满 ${arena?.promotionInfo?.need ?? 10} 星可打晋级赛`}
+                    ）
                   </p>
                 )}
                 <p className="muted">
-                  题目范围＝AI工作台里设置的“已学知识点”（未设置时默认到考纲前 4 个：数据表示与处理、运算与表达式、赋值语句与赋值表达式、数据输入输出）；同一时刻匹配的人超过
-                  2 人时配实力最接近的两人，一人时约 20 秒后派同段位 AI 对手。代码通过全部测试用例，或比对手通过比例高，就获胜（+1
+                  题目范围＝AI工作台里设置的“已学知识点”（未设置时默认到考纲前 4
+                  个：数据表示与处理、运算与表达式、赋值语句与赋值表达式、数据输入输出）；同一时刻匹配的人超过
+                  2 人时配实力最接近的两人，一人时约 20 秒后派同段位 AI
+                  对手。代码通过全部测试用例，或比对手通过比例高，就获胜（+1
                   星），没过只算输、不扣星；两人都实现功能时比用时，用时短的胜。一局限时
-                  10 分钟，页面上有倒计时；对局进行中学习对话、练习等其他页面暂时禁用，结算后自动恢复。题目和你的代码都会保存（“提交代码”里显示为“排位赛 · 题目名”）。
+                  10
+                  分钟，页面上有倒计时；对局进行中学习对话、练习等其他页面暂时禁用，结算后自动恢复。题目和你的代码都会保存（“提交代码”里显示为“排位赛
+                  · 题目名”）。另外：当前段位满 10
+                  星后可在本页打晋级赛——从当前段位知识点的题库随机抽 3
+                  题，每题代码通过全部用例算答对，答对 2 题就升一段（星数重置为
+                  1 星），晋级失败扣 1 星。
                 </p>
                 {!arena?.match && (
-                  <Button onClick={() => void act(joinArena)} disabled={arenaBusy || sending}>
+                  <Button
+                    onClick={() => void act(joinArena)}
+                    disabled={arenaBusy || sending}
+                  >
                     参加排位赛
                   </Button>
                 )}
-                {arena?.match?.status === 'wait' && (
+                {arena?.match?.status === "wait" && (
                   <div className="notice banner">
-                    正在匹配对手……已等 {Math.floor((arena.match.waited || 0) / 1000)}
+                    正在匹配对手……已等{" "}
+                    {Math.floor((arena.match.waited || 0) / 1000)}
                     秒，预计再等约 {arena.match.aiLeft ?? 20}
                     秒没人入池就自动出现同段位 AI 对手
-                    <Button variant="outline" disabled={arenaBusy} onClick={() => void act(leaveArena)}>
+                    <Button
+                      variant="outline"
+                      disabled={arenaBusy}
+                      onClick={() => void act(leaveArena)}
+                    >
                       取消匹配
                     </Button>
                   </div>
                 )}
-                {arena?.match?.status === 'play' && (
+                {arena?.match?.status === "play" && (
                   <div
                     className={
-                      matchLeft <= 60 ? 'arena-clock urgent' : 'arena-clock'
+                      matchLeft <= 60 ? "arena-clock urgent" : "arena-clock"
                     }
                   >
-                    答题倒计时{' '}
+                    答题倒计时{" "}
                     <b>
                       {Math.floor(matchLeft / 60)}:
-                      {String(matchLeft % 60).padStart(2, '0')}
+                      {String(matchLeft % 60).padStart(2, "0")}
                     </b>
                     <span className="muted">
                       （限时 10 分钟；到时未提交的按已提交代码自动结算）
                     </span>
                   </div>
                 )}
-                {arena?.match && arena.match.status !== 'wait' && (
+                {arena?.match && arena.match.status !== "wait" && (
                   <div className="arena-board">
                     <div className="arena-question">
                       <h3>
-                        {arena.match.question.title}{' '}
-                        <span className="arena-tag">{arena.match.question.topic}</span>
-                        <span className="arena-tag">难度 {arena.match.question.level}</span>
+                        {arena.match.question.title}{" "}
                         <span className="arena-tag">
-                          {arena.match.question.source === 'ai' ? 'AI 出题' : '题库'}
+                          {arena.match.question.topic}
                         </span>
-                        <span className="arena-tag">对手：{arena.match.opponent.name}</span>
+                        <span className="arena-tag">
+                          难度 {arena.match.question.level}
+                        </span>
+                        <span className="arena-tag">
+                          {arena.match.question.source === "ai"
+                            ? "AI 出题"
+                            : "题库"}
+                        </span>
+                        <span className="arena-tag">
+                          对手：{arena.match.opponent.name}
+                        </span>
                       </h3>
                       <MessageText text={arena.match.question.description} />
                       <pre>
                         <code>{`输入例：${arena.match.question.stdin_example}\n输出例：${arena.match.question.expected}`}</code>
                       </pre>
                     </div>
-                    {!arena.match.myAnswer && arena.match.status === 'play' && (
+                    {!arena.match.myAnswer && arena.match.status === "play" && (
                       <>
                         <Textarea
                           aria-label="对战代码"
@@ -1996,7 +2148,10 @@ export default function Home() {
                           maxLength={20000}
                           disabled={arenaBusy}
                         />
-                        <Button onClick={() => void act(submitArena)} disabled={arenaBusy || !arenaCode.trim()}>
+                        <Button
+                          onClick={() => void act(submitArena)}
+                          disabled={arenaBusy || !arenaCode.trim()}
+                        >
                           提交代码判定
                         </Button>
                       </>
@@ -2004,25 +2159,28 @@ export default function Home() {
                     {arena.match.myAnswer && (
                       <p>
                         你的提交已判定：{arena.match.myAnswer.passed}/
-                        {arena.match.myAnswer.total} 通过，用时{' '}
-                        {arena.match.myAnswer.used ?? '—'} 秒。
+                        {arena.match.myAnswer.total} 通过，用时{" "}
+                        {arena.match.myAnswer.used ?? "—"} 秒。
                       </p>
                     )}
                     {arena.match.result?.pending && (
-                      <div className="notice banner">对手提交后自动公布结果，稍后刷新本页即可。</div>
+                      <div className="notice banner">
+                        对手提交后自动公布结果，稍后刷新本页即可。
+                      </div>
                     )}
                     {arena.match.judge && (
                       <div className="arena-judge">
                         <p>
-                          <b>{arena.match.judge.message}</b>（{arena.match.judge.stage}）
+                          <b>{arena.match.judge.message}</b>（
+                          {arena.match.judge.stage}）
                         </p>
                         <ul className="arena-tests">
                           {arena.match.judge.detail.map((t, i) => (
-                            <li key={i} className={t.ok ? 'pass' : 'fail'}>
+                            <li key={i} className={t.ok ? "pass" : "fail"}>
                               输入「{t.in}」→ 期望「{t.out}」
                               {t.ok
-                                ? ' ✓'
-                                : ` ✗ ${t.note || ''}${t.actual ? `（你的输出：${t.actual}）` : ''}`}
+                                ? " ✓"
+                                : ` ✗ ${t.note || ""}${t.actual ? `（你的输出：${t.actual}）` : ""}`}
                             </li>
                           ))}
                         </ul>
@@ -2032,25 +2190,29 @@ export default function Home() {
                       <div
                         className={
                           arena.match.result.win
-                            ? 'arena-outcome win'
-                            : 'arena-outcome lose'
+                            ? "arena-outcome win"
+                            : "arena-outcome lose"
                         }
                       >
                         <p>
                           <b>
                             {arena.match.result.win
-                              ? '胜利！+1 星'
-                              : '未获胜（不扣星）'}
+                              ? "胜利！+1 星"
+                              : "未获胜（不扣星）"}
                           </b>
                           {arena.match.result.text}
                         </p>
                         {(arena.match.result.myUsed ?? null) !== null ||
                         (arena.match.result.opponentUsed ?? null) !== null ? (
                           <p className="muted">
-                            用时对比：你 {arena.match.result.myUsed ?? '未提交'}{' 秒'}
-                            ，对手{' '}
+                            用时对比：你 {arena.match.result.myUsed ?? "未提交"}
+                            {" 秒"}
+                            ，对手{" "}
                             {arena.match.result.opponentUsed ??
-                              (arena.match.ai ? '（AI 按全部通过计）' : '未提交')}{' 秒'}
+                              (arena.match.ai
+                                ? "（AI 按全部通过计）"
+                                : "未提交")}
+                            {" 秒"}
                             。两人都实现功能时，用时短的获胜。
                           </p>
                         ) : null}
@@ -2062,8 +2224,8 @@ export default function Home() {
                             >
                               {arena.match.result.star.tier}
                             </span>
-                            {'★'.repeat(arena.match.result.star.starsInTier)}（累计{' '}
-                            {arena.match.result.star.stars} 星）
+                            {"★"}
+                            {arena.match.result.star.stars} 星
                           </p>
                         )}
                       </div>
@@ -2076,13 +2238,150 @@ export default function Home() {
                         </pre>
                       </details>
                     ) : null}
-                    {arena.match.status === 'over' && (
-                      <Button onClick={() => void act(joinArena)} disabled={arenaBusy}>
+                    {arena.match.status === "over" && (
+                      <Button
+                        onClick={() => void act(joinArena)}
+                        disabled={arenaBusy}
+                      >
                         再来一局
                       </Button>
                     )}
                   </div>
                 )}
+                {arena?.promotionInfo && !arena?.match ? (
+                  <div className="arena-board promotion">
+                    <h3>
+                      晋级赛{" "}
+                      {!arena.promotionInfo.top ? (
+                        <span className="arena-tag">
+                          {arena.rank.tier} →{" "}
+                          {
+                            ["青铜", "白银", "铂金", "钻石", "王者"][
+                              Math.min(4, arena.rank.tierIndex + 1)
+                            ]
+                          }
+                        </span>
+                      ) : (
+                        <span className="arena-tag">已是最高段位</span>
+                      )}
+                      {promoView && promoView.status === "play" ? (
+                        <span className="arena-tag">
+                          第 {promoView.index + 1}/{promoView.total} 题 · 对{" "}
+                          {promoView.correct} 题、错 {promoView.wrong} 题（答对{" "}
+                          {promoView.need} 题晋级，错满 {promoView.need}{" "}
+                          题失败）
+                        </span>
+                      ) : null}
+                    </h3>
+                    {promoView ? (
+                      <>
+                        {promoView.status === "play" && promoView.question ? (
+                          <div className="arena-question">
+                            <h3>
+                              {promoView.question.title}{" "}
+                              <span className="arena-tag">
+                                {promoView.question.topic}
+                              </span>
+                              <span className="arena-tag">
+                                难度 {promoView.question.level}
+                              </span>
+                            </h3>
+                            <MessageText
+                              text={promoView.question.description}
+                            />
+                            <pre>
+                              <code>{`输入例：${promoView.question.stdin_example}\n输出例：${promoView.question.expected}`}</code>
+                            </pre>
+                          </div>
+                        ) : null}
+                        {promoView.status === "over" ? (
+                          <div
+                            className={
+                              promoView.promoted
+                                ? "arena-outcome win"
+                                : "arena-outcome lose"
+                            }
+                          >
+                            <p>
+                              <b>
+                                {promoView.promoted
+                                  ? `晋级成功：升为 ${promoView.newTier}，星数重置为 1 星。`
+                                  : "晋级失败，扣 1 星。"}
+                              </b>
+                              {promoView.result}
+                            </p>
+                          </div>
+                        ) : null}
+                        {promoView.judge ? (
+                          <div className="arena-judge">
+                            <p>
+                              <b>{promoView.judge.message}</b>（
+                              {promoView.judge.stage}）
+                            </p>
+                            <ul className="arena-tests">
+                              {promoView.judge.detail.map((t, i) => (
+                                <li key={i} className={t.ok ? "pass" : "fail"}>
+                                  输入「{t.in}」→ 期望「{t.out}」
+                                  {t.ok
+                                    ? " ✓"
+                                    : ` ✗ ${t.note || ""}${t.actual ? `（你的输出：${t.actual}）` : ""}`}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {promoView.status === "play" && promoView.question ? (
+                          <>
+                            <Textarea
+                              aria-label="晋级赛代码"
+                              rows={12}
+                              value={promoCode}
+                              onChange={(e) => setPromoCode(e.target.value)}
+                              maxLength={20000}
+                              disabled={arenaBusy}
+                            />
+                            <Button
+                              onClick={() => void act(submitPromotion)}
+                              disabled={arenaBusy || !promoCode.trim()}
+                            >
+                              提交本题
+                            </Button>
+                            <p className="muted">
+                              每题只交一次，代码通过全部测试用例才算答对。
+                            </p>
+                          </>
+                        ) : null}
+                      </>
+                    ) : arena.promotionInfo.canStart ? (
+                      <Button
+                        onClick={() => void act(startPromotion)}
+                        disabled={arenaBusy}
+                      >
+                        开始晋级赛
+                      </Button>
+                    ) : arena.promotionInfo.top ? (
+                      <p className="muted">已达到最高段位（王者）。</p>
+                    ) : (
+                      <p className="muted">
+                        还差{" "}
+                        {Math.max(
+                          0,
+                          arena.promotionInfo.need - arena.promotionInfo.stars,
+                        )}
+                        {" 星"}：当前 {arena.promotionInfo.stars} 星，满{" "}
+                        {arena.promotionInfo.need}
+                        星才能开始晋级赛。打排位赛攒星（每胜一场 +1 星）。
+                      </p>
+                    )}
+                    {!promoView &&
+                    arena.promotionInfo.last &&
+                    arena.promotionInfo.last.status === "over" ? (
+                      <p className="muted">
+                        上一场晋级赛：{arena.promotionInfo.last.result}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
               </section>
             </TabsContent>
           )}
@@ -2100,7 +2399,7 @@ export default function Home() {
                   disabled={pending}
                   onClick={() =>
                     act(async () =>
-                      setRecords(await api<Records>('/teacher/records')),
+                      setRecords(await api<Records>("/teacher/records")),
                     )
                   }
                 >
@@ -2113,16 +2412,16 @@ export default function Home() {
                     <TableHeader>
                       <TableRow>
                         {[
-                          '学号',
-                          '姓名',
-                          '班级',
-                          '对话数',
-                          '练习题次',
-                          '答对题次',
-                          '待复习错题',
-                          '提交代码',
-                          '在线运行',
-                          '运行出错',
+                          "学号",
+                          "姓名",
+                          "班级",
+                          "对话数",
+                          "练习题次",
+                          "答对题次",
+                          "待复习错题",
+                          "提交代码",
+                          "在线运行",
+                          "运行出错",
                         ].map((t) => (
                           <TableHead key={t}>{t}</TableHead>
                         ))}
@@ -2180,7 +2479,7 @@ export default function Home() {
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          {['时间', '学号', '阶段', '知识点', '提示'].map(
+                          {["时间", "学号", "阶段", "知识点", "提示"].map(
                             (t) => (
                               <TableHead key={t}>{t}</TableHead>
                             ),
@@ -2196,9 +2495,9 @@ export default function Home() {
                               <TableCell>{formatTime(r.created)}</TableCell>
                               <TableCell>{r.user_id}</TableCell>
                               <TableCell>{r.stage}</TableCell>
-                              <TableCell>{r.topics || '—'}</TableCell>
+                              <TableCell>{r.topics || "—"}</TableCell>
                               <TableCell>
-                                {r.hints.split('\n')[0] ||
+                                {r.hints.split("\n")[0] ||
                                   `${r.stage}失败（无提示）`}
                               </TableCell>
                             </TableRow>
@@ -2213,12 +2512,12 @@ export default function Home() {
                     onClick={() => {
                       const url = URL.createObjectURL(
                         new Blob([JSON.stringify(records, null, 2)], {
-                          type: 'application/json',
+                          type: "application/json",
                         }),
                       );
-                      const a = document.createElement('a');
+                      const a = document.createElement("a");
                       a.href = url;
-                      a.download = '课堂学习记录.json';
+                      a.download = "课堂学习记录.json";
                       a.click();
                       setTimeout(() => URL.revokeObjectURL(url), 1000);
                     }}
@@ -2259,30 +2558,35 @@ export default function Home() {
                   />
                 </div>
                 <div className="knowledge-list">
-                  {(kb?.items ?? topics.map((t) => ({ topic: t, learned: false, updated: 0 }))).map(
-                    (item) => (
-                      <label className="knowledge-item" key={item.topic}>
-                        <input
-                          type="checkbox"
-                          checked={item.learned}
-                          onChange={(e) =>
-                            act(() =>
-                              toggleKnowledge(item.topic, e.target.checked),
-                            )
-                          }
-                          disabled={pending || wbSending}
-                        />
-                        <span>{item.topic}</span>
-                        <small>
-                          {item.learned && item.updated
-                            ? formatTime(item.updated)
-                            : item.learned
-                              ? '已学'
-                              : '未学'}
-                        </small>
-                      </label>
-                    ),
-                  )}
+                  {(
+                    kb?.items ??
+                    topics.map((t) => ({
+                      topic: t,
+                      learned: false,
+                      updated: 0,
+                    }))
+                  ).map((item) => (
+                    <label className="knowledge-item" key={item.topic}>
+                      <input
+                        type="checkbox"
+                        checked={item.learned}
+                        onChange={(e) =>
+                          act(() =>
+                            toggleKnowledge(item.topic, e.target.checked),
+                          )
+                        }
+                        disabled={pending || wbSending}
+                      />
+                      <span>{item.topic}</span>
+                      <small>
+                        {item.learned && item.updated
+                          ? formatTime(item.updated)
+                          : item.learned
+                            ? "已学"
+                            : "未学"}
+                      </small>
+                    </label>
+                  ))}
                 </div>
               </section>
               <section className="content-panel">
@@ -2290,20 +2594,23 @@ export default function Home() {
                 <div className="wb-messages">
                   {!wbMessages.length && (
                     <p className="empty-state">
-                      可以这样命令代理：“随机抽一名学生”“AI生成最新知识点题目抽一名学生回答”“已学知识点有哪些”“今天讲了 for 语句，标记为已学”。
+                      可以这样命令代理：“随机抽一名学生”“AI生成最新知识点题目抽一名学生回答”“已学知识点有哪些”“今天讲了
+                      for 语句，标记为已学”。
                     </p>
                   )}
                   {wbMessages.map((m) => (
                     <article
-                      className={'message ' + (m.role === 'user' ? 'user' : 'assistant')}
+                      className={
+                        "message " + (m.role === "user" ? "user" : "assistant")
+                      }
                       key={m.id}
                     >
                       <div className="message-label">
-                        {m.role === 'user' ? '我' : 'AI工作台'} ·{' '}
+                        {m.role === "user" ? "我" : "AI工作台"} ·{" "}
                         {formatTime(m.created)}
                       </div>
                       <MessageText text={m.content} />
-                      {m.role === 'assistant'
+                      {m.role === "assistant"
                         ? parseActions(m.detail).map((action, i) => (
                             <WorkbenchCard action={action} key={i} />
                           ))
@@ -2327,7 +2634,7 @@ export default function Home() {
                     disabled={wbSending}
                     onKeyDown={(e) => {
                       if (
-                        e.key === 'Enter' &&
+                        e.key === "Enter" &&
                         (e.ctrlKey || e.metaKey) &&
                         !e.nativeEvent.isComposing
                       ) {
@@ -2341,9 +2648,12 @@ export default function Home() {
                       代理只能调用抽人、出题等白名单动作，不会修改任何代码。
                       <small>Ctrl / ⌘ + Enter 发送</small>
                     </span>
-                    <Button type="submit" disabled={!wbInput.trim() || wbSending}>
-                      {wbSending ? '执行中…' : <ArrowUp />}
-                      {wbSending ? '' : '发送'}
+                    <Button
+                      type="submit"
+                      disabled={!wbInput.trim() || wbSending}
+                    >
+                      {wbSending ? "执行中…" : <ArrowUp />}
+                      {wbSending ? "" : "发送"}
                     </Button>
                   </div>
                 </form>
@@ -2351,7 +2661,7 @@ export default function Home() {
             </div>
           </TabsContent>
           <TabsContent value="settings">
-            {user.role === 'teacher' && (
+            {user.role === "teacher" && (
               <section className="content-panel">
                 <h2>模型 API 配置</h2>
                 <p className="muted">
@@ -2363,17 +2673,17 @@ export default function Home() {
                     e.preventDefault();
                     const f = new FormData(e.currentTarget);
                     act(async () => {
-                      await api('/teacher/models', 'POST', {
-                        name: f.get('model-name'),
-                        baseUrl: f.get('base-url'),
-                        apiKey: f.get('api-key'),
-                        model: f.get('model-id'),
-                        isDefault: f.get('default') === 'on',
+                      await api("/teacher/models", "POST", {
+                        name: f.get("model-name"),
+                        baseUrl: f.get("base-url"),
+                        apiKey: f.get("api-key"),
+                        model: f.get("model-id"),
+                        isDefault: f.get("default") === "on",
                       });
                       (e.target as HTMLFormElement).reset();
                       await loadModelConfigs();
                       await checkModel();
-                      setNotice('模型 API 配置已保存。');
+                      setNotice("模型 API 配置已保存。");
                     });
                   }}
                 >
@@ -2425,14 +2735,14 @@ export default function Home() {
                     </span>
                     <span>
                       {m.is_default ? (
-                        '当前默认'
+                        "当前默认"
                       ) : (
                         <Button
                           variant="outline"
                           disabled={pending}
                           onClick={() =>
                             act(async () => {
-                              await api('/teacher/models/' + m.id, 'PATCH', {
+                              await api("/teacher/models/" + m.id, "PATCH", {
                                 isDefault: true,
                               });
                               await loadModelConfigs();
@@ -2448,7 +2758,7 @@ export default function Home() {
                         disabled={pending}
                         onClick={() =>
                           act(async () => {
-                            await api('/teacher/models/' + m.id, 'DELETE');
+                            await api("/teacher/models/" + m.id, "DELETE");
                             await loadModelConfigs();
                             await checkModel();
                           })
@@ -2472,14 +2782,14 @@ export default function Home() {
                   e.preventDefault();
                   const f = new FormData(e.currentTarget);
                   act(async () => {
-                    if (f.get('new') !== f.get('confirm'))
-                      throw Error('两次输入的新密码不同。');
-                    await api('/password', 'POST', {
-                      oldPassword: f.get('old'),
-                      newPassword: f.get('new'),
+                    if (f.get("new") !== f.get("confirm"))
+                      throw Error("两次输入的新密码不同。");
+                    await api("/password", "POST", {
+                      oldPassword: f.get("old"),
+                      newPassword: f.get("new"),
                     });
                     clearUser();
-                    setError('密码已更新，请重新登录。');
+                    setError("密码已更新，请重新登录。");
                   });
                 }}
               >

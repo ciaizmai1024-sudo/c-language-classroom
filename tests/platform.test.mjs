@@ -1,19 +1,19 @@
-import { test, before, after } from 'node:test';
-import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   levelFor,
   questions,
   topics,
   answerAccepted,
   normalizeAnswer,
-} from '../server/questions.mjs';
-const dir = mkdtempSync(join(tmpdir(), 'classroom-test-'));
+} from "../server/questions.mjs";
+const dir = mkdtempSync(join(tmpdir(), "classroom-test-"));
 let backend,
   mock,
   base,
@@ -24,13 +24,13 @@ let backend,
   broken = false,
   upstreamError = false;
 const seen = [];
-const password = 'Test-Password-123!';
-async function call(path, method = 'GET', data, cookie, extra = {}) {
+const password = "Test-Password-123!";
+async function call(path, method = "GET", data, cookie, extra = {}) {
   const r = await fetch(base + path, {
     method,
     headers: {
-      'Content-Type': 'application/json',
-      'X-Classroom-Request': '1',
+      "Content-Type": "application/json",
+      "X-Classroom-Request": "1",
       ...(cookie ? { Cookie: cookie } : {}),
       ...extra,
     },
@@ -44,94 +44,94 @@ async function data(...args) {
 }
 const env = {
   ...process.env,
-  DB_PATH: join(dir, 'db.sqlite'),
-  HOST: '127.0.0.1',
-  OMLX_MODEL: 'TEST-QWEN',
-  OMLX_API_KEY: 'TEST-KEY',
-  MODEL_TIMEOUT_MS: '3000',
-  MAX_CONCURRENT: '1',
-  ARENA_WAIT_MS: '1200',
+  DB_PATH: join(dir, "db.sqlite"),
+  HOST: "127.0.0.1",
+  OMLX_MODEL: "TEST-QWEN",
+  OMLX_API_KEY: "TEST-KEY",
+  MODEL_TIMEOUT_MS: "3000",
+  MAX_CONCURRENT: "1",
+  ARENA_WAIT_MS: "1200",
 };
 async function account(id, role) {
   const child = spawn(
     process.execPath,
-    ['server/manage.mjs', 'create', id, id, role],
-    { env: { ...env, ACCOUNT_PASSWORD: password }, stdio: 'pipe' },
+    ["server/manage.mjs", "create", id, id, role],
+    { env: { ...env, ACCOUNT_PASSWORD: password }, stdio: "pipe" },
   );
-  const [code] = await once(child, 'exit');
+  const [code] = await once(child, "exit");
   assert.equal(code, 0);
 }
 async function login(id) {
-  const r = await call('/api/login', 'POST', { id, password });
+  const r = await call("/api/login", "POST", { id, password });
   assert.equal(r.status, 200);
-  assert.match(r.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
-  return r.headers.get('set-cookie').split(';')[0];
+  assert.match(r.headers.get("set-cookie"), /HttpOnly; SameSite=Strict/);
+  return r.headers.get("set-cookie").split(";")[0];
 }
 before(async () => {
   mock = http.createServer(async (req, res) => {
-    if (req.headers.authorization !== 'Bearer TEST-KEY') {
+    if (req.headers.authorization !== "Bearer TEST-KEY") {
       res.writeHead(401);
       return res.end();
     }
-    if (req.url === '/v1/models') {
-      res.setHeader('Content-Type', 'application/json');
-      return res.end(JSON.stringify({ data: [{ id: 'TEST-QWEN' }] }));
+    if (req.url === "/v1/models") {
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({ data: [{ id: "TEST-QWEN" }] }));
     }
-    if (req.url === '/v1/chat/completions') {
-      let body = '';
+    if (req.url === "/v1/chat/completions") {
+      let body = "";
       for await (const c of req) body += c;
       seen.push(JSON.parse(body));
       if (upstreamError) {
         res.writeHead(500);
-        return res.end('private upstream diagnostics');
+        return res.end("private upstream diagnostics");
       }
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.write(
-        'data: ' +
+        "data: " +
           JSON.stringify({
-            choices: [{ delta: { reasoning_content: 'not for student' } }],
+            choices: [{ delta: { reasoning_content: "not for student" } }],
           }) +
-          '\n\n',
+          "\n\n",
       );
       if (slow) await new Promise((r) => setTimeout(r, 250));
       res.write(
-        'data: ' +
+        "data: " +
           JSON.stringify({
-            choices: [{ delta: { content: '先检查循环条件。' } }],
+            choices: [{ delta: { content: "先检查循环条件。" } }],
           }) +
-          '\n\n',
+          "\n\n",
       );
-      if (!broken) res.write('data: [DONE]\n\n');
+      if (!broken) res.write("data: [DONE]\n\n");
       res.end();
       return;
     }
     res.writeHead(404);
     res.end();
   });
-  mock.listen(0, '127.0.0.1');
-  await once(mock, 'listening');
+  mock.listen(0, "127.0.0.1");
+  await once(mock, "listening");
   env.OMLX_BASE_URL = `http://127.0.0.1:${mock.address().port}/v1`;
-  await account('student_a', 'student');
-  await account('student_b', 'student');
-  await account('teacher', 'teacher');
-  backend = spawn(process.execPath, ['server/index.mjs'], {
-    env: { ...env, PORT: '0' },
-    stdio: ['ignore', 'pipe', 'pipe'],
+  await account("student_a", "student");
+  await account("student_b", "student");
+  await account("teacher", "teacher");
+  backend = spawn(process.execPath, ["server/index.mjs"], {
+    env: { ...env, PORT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
   });
   const output = await new Promise((resolve, reject) => {
-    backend.stdout.once('data', (c) => resolve(c.toString()));
-    backend.once('error', reject);
-    setTimeout(() => reject(Error('startup timeout')), 10000).unref();
+    backend.stdout.once("data", (c) => resolve(c.toString()));
+    backend.once("error", reject);
+    setTimeout(() => reject(Error("startup timeout")), 10000).unref();
   });
-  base = output.trim().split(' ').pop(); // server logs actual bound port
-  cookieA = await login('student_a');
-  cookieB = await login('student_b');
-  teacher = await login('teacher');
+  base = output.trim().split(" ").pop(); // server logs actual bound port
+  cookieA = await login("student_a");
+  cookieB = await login("student_b");
+  teacher = await login("teacher");
 });
 after(async () => {
   if (backend) {
     backend.kill();
-    await once(backend, 'exit');
+    await once(backend, "exit");
   }
   if (mock) {
     mock.closeAllConnections();
@@ -139,7 +139,7 @@ after(async () => {
   }
   rmSync(dir, { recursive: true, force: true });
 });
-test('分层规则与知识点题库完整性', () => {
+test("分层规则与知识点题库完整性", () => {
   assert.equal(levelFor([]), 1);
   assert.equal(levelFor([{ correct: 1 }, { correct: 1 }, { correct: 1 }]), 2);
   assert.equal(
@@ -157,15 +157,13 @@ test('分层规则与知识点题库完整性', () => {
   assert.equal(
     topics.length,
     22,
-    '知识点体系应按考纲 22 个知识点排序（当前教学进度到第 4 个）',
+    "知识点体系应按考纲 22 个知识点排序（当前教学进度到第 4 个）",
   );
-  for (const t of topics.filter((t) =>
-    questions.some((q) => q.topic === t),
-  )) {
+  for (const t of topics.filter((t) => questions.some((q) => q.topic === t))) {
     const pool = questions.filter((q) => q.topic === t);
     for (const level of [1, 2, 3]) {
       const lv = pool.filter((q) => q.level === level);
-      const min = t === '运算与表达式' ? 8 : 0;
+      const min = t === "运算与表达式" ? 8 : 0;
       assert.ok(lv.length >= min, `${String(t)} 层级 ${level} 题量不足`);
       for (const q of lv) {
         if (q.open) {
@@ -180,10 +178,10 @@ test('分层规则与知识点题库完整性', () => {
               `${String(q.id)} 等价写法 ${String(alt)} 被判错`,
             );
           assert.ok(
-            answerAccepted(q, q.answer.replace(/,/g, '，')),
+            answerAccepted(q, q.answer.replace(/,/g, "，")),
             `${String(q.id)} 全角逗号写法被判错`,
           );
-          assert.ok(!answerAccepted(q, ' '), `${String(q.id)} 空答案被判对`);
+          assert.ok(!answerAccepted(q, " "), `${String(q.id)} 空答案被判对`);
         } else {
           assert.ok(
             q.options.includes(q.answer),
@@ -194,60 +192,60 @@ test('分层规则与知识点题库完整性', () => {
       }
     }
   }
-  assert.ok(questions.filter((q) => q.open).length >= 4, '程序阅读题太少');
-  assert.equal(normalizeAnswer(' 1，0，3 '), '1,0,3');
-  assert.equal(normalizeAnswer('3.250000。'), '3.250000');
+  assert.ok(questions.filter((q) => q.open).length >= 4, "程序阅读题太少");
+  assert.equal(normalizeAnswer(" 1，0，3 "), "1,0,3");
+  assert.equal(normalizeAnswer("3.250000。"), "3.250000");
 });
-test('未登录拦截、错误密码、CSRF 与角色保护', async () => {
-  assert.equal((await call('/api/conversations')).status, 401);
+test("未登录拦截、错误密码、CSRF 与角色保护", async () => {
+  assert.equal((await call("/api/conversations")).status, 401);
   assert.equal(
-    (await call('/api/login', 'POST', { id: 'student_a', password: 'wrong' }))
+    (await call("/api/login", "POST", { id: "student_a", password: "wrong" }))
       .status,
     401,
   );
   assert.equal(
     (
-      await call('/api/conversations', 'POST', {}, cookieA, {
-        'X-Classroom-Request': '0',
+      await call("/api/conversations", "POST", {}, cookieA, {
+        "X-Classroom-Request": "0",
       })
     ).status,
     403,
   );
   assert.equal(
     (
-      await call('/api/conversations', 'POST', {}, cookieA, {
-        Origin: 'https://evil.example',
+      await call("/api/conversations", "POST", {}, cookieA, {
+        Origin: "https://evil.example",
       })
     ).status,
     403,
   );
   assert.equal(
-    (await call('/api/teacher/records', 'GET', undefined, cookieA)).status,
+    (await call("/api/teacher/records", "GET", undefined, cookieA)).status,
     403,
   );
   assert.equal(
-    (await call('/api/teacher/records', 'GET', undefined, teacher)).status,
+    (await call("/api/teacher/records", "GET", undefined, teacher)).status,
     200,
   );
 });
-test('对话流、提示层级、历史保存和账号隔离', async () => {
+test("对话流、提示层级、历史保存和账号隔离", async () => {
   const [code, c] = await data(
-    '/api/conversations',
-    'POST',
-    { topic: 'for语句', mode: '程序调试' },
+    "/api/conversations",
+    "POST",
+    { topic: "for语句", mode: "程序调试" },
     cookieA,
   );
   assert.equal(code, 201);
   assert.equal(
-    (await call('/api/conversations/' + c.id, 'GET', undefined, cookieB))
+    (await call("/api/conversations/" + c.id, "GET", undefined, cookieB))
       .status,
     404,
   );
   for (let i = 1; i <= 3; i++) {
     const r = await call(
-      '/api/chat',
-      'POST',
-      { conversationId: c.id, content: '循环条件怎么判断？' },
+      "/api/chat",
+      "POST",
+      { conversationId: c.id, content: "循环条件怎么判断？" },
       cookieA,
     );
     assert.equal(r.status, 200);
@@ -256,11 +254,11 @@ test('对话流、提示层级、历史保存和账号隔离', async () => {
     assert.match(stream, /"type":"done"/);
     assert.doesNotMatch(stream, /not for student/);
     assert.match(seen.at(-1).messages[0].content, new RegExp(`提示层级${i}`));
-    assert.equal(seen.at(-1).model, 'TEST-QWEN');
+    assert.equal(seen.at(-1).model, "TEST-QWEN");
   }
   const [, history] = await data(
-    '/api/conversations/' + c.id,
-    'GET',
+    "/api/conversations/" + c.id,
+    "GET",
     undefined,
     cookieA,
   );
@@ -268,34 +266,34 @@ test('对话流、提示层级、历史保存和账号隔离', async () => {
   assert.equal(
     (
       await call(
-        '/api/chat',
-        'POST',
-        { conversationId: c.id, content: 'read' },
+        "/api/chat",
+        "POST",
+        { conversationId: c.id, content: "read" },
         cookieB,
       )
     ).status,
     404,
   );
   const [, others] = await data(
-    '/api/conversations',
-    'GET',
+    "/api/conversations",
+    "GET",
     undefined,
     cookieB,
   );
   assert.equal(others.length, 0);
 });
-test('模型错误和流中断不保存半轮对话，错误不泄露上游内容', async () => {
+test("模型错误和流中断不保存半轮对话，错误不泄露上游内容", async () => {
   const [, c] = await data(
-    '/api/conversations',
-    'POST',
-    { topic: '一维数组', mode: '启发式答疑' },
+    "/api/conversations",
+    "POST",
+    { topic: "一维数组", mode: "启发式答疑" },
     cookieA,
   );
   upstreamError = true;
   let r = await call(
-    '/api/chat',
-    'POST',
-    { conversationId: c.id, content: '测试接口错误' },
+    "/api/chat",
+    "POST",
+    { conversationId: c.id, content: "测试接口错误" },
     cookieA,
   );
   assert.equal(r.status, 502);
@@ -303,47 +301,47 @@ test('模型错误和流中断不保存半轮对话，错误不泄露上游内�
   upstreamError = false;
   broken = true;
   r = await call(
-    '/api/chat',
-    'POST',
-    { conversationId: c.id, content: '测试流中断' },
+    "/api/chat",
+    "POST",
+    { conversationId: c.id, content: "测试流中断" },
     cookieA,
   );
   assert.match(await r.text(), /"type":"error"/);
   broken = false;
   const [, history] = await data(
-    '/api/conversations/' + c.id,
-    'GET',
+    "/api/conversations/" + c.id,
+    "GET",
     undefined,
     cookieA,
   );
   assert.equal(history.length, 0);
 });
-test('并发限制及同一账号防重复提交', async () => {
+test("并发限制及同一账号防重复提交", async () => {
   const [, a] = await data(
-    '/api/conversations',
-    'POST',
-    { topic: '函数定义', mode: '启发式答疑' },
+    "/api/conversations",
+    "POST",
+    { topic: "函数定义", mode: "启发式答疑" },
     cookieA,
   );
   const [, b] = await data(
-    '/api/conversations',
-    'POST',
-    { topic: '函数定义', mode: '启发式答疑' },
+    "/api/conversations",
+    "POST",
+    { topic: "函数定义", mode: "启发式答疑" },
     cookieB,
   );
   slow = true;
   const first = await call(
-    '/api/chat',
-    'POST',
-    { conversationId: a.id, content: '解释形参' },
+    "/api/chat",
+    "POST",
+    { conversationId: a.id, content: "解释形参" },
     cookieA,
   );
   assert.equal(
     (
       await call(
-        '/api/chat',
-        'POST',
-        { conversationId: a.id, content: '重复' },
+        "/api/chat",
+        "POST",
+        { conversationId: a.id, content: "重复" },
         cookieA,
       )
     ).status,
@@ -352,9 +350,9 @@ test('并发限制及同一账号防重复提交', async () => {
   assert.equal(
     (
       await call(
-        '/api/chat',
-        'POST',
-        { conversationId: b.id, content: '另一个学生' },
+        "/api/chat",
+        "POST",
+        { conversationId: b.id, content: "另一个学生" },
         cookieB,
       )
     ).status,
@@ -363,10 +361,10 @@ test('并发限制及同一账号防重复提交', async () => {
   await first.text();
   slow = false;
 });
-test('客观判题、禁止重放、错题隔离及教师统计', async () => {
+test("客观判题、禁止重放、错题隔离及教师统计", async () => {
   const [, q] = await data(
-    '/api/practice?topic=' + encodeURIComponent('for语句'),
-    'GET',
+    "/api/practice?topic=" + encodeURIComponent("for语句"),
+    "GET",
     undefined,
     cookieB,
   );
@@ -374,9 +372,9 @@ test('客观判题、禁止重放、错题隔离及教师统计', async () => {
   assert.equal(q.answer, undefined);
   assert.equal(q.explanation, undefined);
   const [status, r] = await data(
-    '/api/practice',
-    'POST',
-    { ticket: q.ticket, answer: '2' },
+    "/api/practice",
+    "POST",
+    { ticket: q.ticket, answer: "2" },
     cookieB,
   );
   assert.equal(status, 200);
@@ -384,92 +382,92 @@ test('客观判题、禁止重放、错题隔离及教师统计', async () => {
   assert.equal(
     (
       await call(
-        '/api/practice',
-        'POST',
-        { ticket: q.ticket, answer: '3' },
+        "/api/practice",
+        "POST",
+        { ticket: q.ticket, answer: "3" },
         cookieB,
       )
     ).status,
     409,
   );
-  const [, notes] = await data('/api/mistakes', 'GET', undefined, cookieB);
+  const [, notes] = await data("/api/mistakes", "GET", undefined, cookieB);
   assert.equal(notes.length, 1);
   await call(
-    '/api/mistakes/' + notes[0].id,
-    'PATCH',
+    "/api/mistakes/" + notes[0].id,
+    "PATCH",
     { resolved: true },
     cookieA,
   );
   assert.equal(
-    (await data('/api/mistakes', 'GET', undefined, cookieB))[1][0].resolved,
+    (await data("/api/mistakes", "GET", undefined, cookieB))[1][0].resolved,
     0,
   );
   await call(
-    '/api/mistakes/' + notes[0].id,
-    'PATCH',
+    "/api/mistakes/" + notes[0].id,
+    "PATCH",
     { resolved: true },
     cookieB,
   );
   assert.equal(
-    (await data('/api/mistakes', 'GET', undefined, cookieB))[1][0].resolved,
+    (await data("/api/mistakes", "GET", undefined, cookieB))[1][0].resolved,
     1,
   );
   const [, report] = await data(
-    '/api/teacher/records',
-    'GET',
+    "/api/teacher/records",
+    "GET",
     undefined,
     teacher,
   );
-  assert.equal(report.students.find((s) => s.id === 'student_b').attempts, 1);
+  assert.equal(report.students.find((s) => s.id === "student_b").attempts, 1);
 });
-test('密码修改撤销所有会话、退出生效', async () => {
-  const second = await login('student_b');
+test("密码修改撤销所有会话、退出生效", async () => {
+  const second = await login("student_b");
   assert.equal(
     (
       await call(
-        '/api/password',
-        'POST',
-        { oldPassword: password, newPassword: 'Replacement-Password-456!' },
+        "/api/password",
+        "POST",
+        { oldPassword: password, newPassword: "Replacement-Password-456!" },
         cookieB,
       )
     ).status,
     200,
   );
-  assert.equal((await call('/api/me', 'GET', undefined, cookieB)).status, 401);
-  assert.equal((await call('/api/me', 'GET', undefined, second)).status, 401);
-  assert.equal((await call('/api/logout', 'POST', {}, cookieA)).status, 200);
-  assert.equal((await call('/api/me', 'GET', undefined, cookieA)).status, 401);
+  assert.equal((await call("/api/me", "GET", undefined, cookieB)).status, 401);
+  assert.equal((await call("/api/me", "GET", undefined, second)).status, 401);
+  assert.equal((await call("/api/logout", "POST", {}, cookieA)).status, 200);
+  assert.equal((await call("/api/me", "GET", undefined, cookieA)).status, 401);
 });
-test('登录限流按学号、不限 IP，静态入口可用', async () => {
+test("登录限流按学号、不限 IP，静态入口可用", async () => {
   let r;
   for (let i = 0; i < 3; i++)
-    r = await call('/api/login', 'POST', {
-      id: 'missing',
-      password: 'incorrect',
+    r = await call("/api/login", "POST", {
+      id: "missing",
+      password: "incorrect",
     });
   assert.equal(r.status, 401);
-  r = await call('/api/login', 'POST', {
-    id: 'missing',
-    password: 'incorrect',
+  r = await call("/api/login", "POST", {
+    id: "missing",
+    password: "incorrect",
   });
   assert.equal(r.status, 429);
   assert.match((await r.json()).error, /1 分钟后再试/);
   // 机房里所有学生机共用一个出口 IP：同一 IP 上的其他账号不应被拦。
-  r = await call('/api/login', 'POST', { id: 'teacher', password });
+  r = await call("/api/login", "POST", { id: "teacher", password });
   assert.equal(r.status, 200);
-  const page = await fetch(base + '/');
+  const page = await fetch(base + "/");
   assert.equal(page.status, 200);
   assert.match(await page.text(), /C 语言学习室/);
   assert.match(
-    page.headers.get('content-security-policy'),
+    page.headers.get("content-security-policy"),
     /frame-ancestors 'none'/,
   );
 });
-test('程序阅读填空题走真实接口：全角逗号等等价写法判对、空答案拒绝', async () => {
+test("程序阅读填空题走真实接口：全角逗号等等价写法判对、空答案拒绝", async () => {
   const practice = () =>
     data(
-      '/api/practice?topic=' + encodeURIComponent('运算与表达式'),
-      'GET',
+      "/api/practice?topic=" + encodeURIComponent("运算与表达式"),
+      "GET",
       undefined,
       teacher,
     );
@@ -478,24 +476,24 @@ test('程序阅读填空题走真实接口：全角逗号等等价写法判对�
   for (let i = 0; i < 10 && !hit; i++) {
     const [, q] = await practice();
     const bank = questions.find((x) => x.id === q.id);
-    assert.ok(bank, '服务端发了一张不存在的题牌');
+    assert.ok(bank, "服务端发了一张不存在的题牌");
     assert.equal(q.open, bank.open, `${String(q.id)} open 标记未随接口下发`);
     if (bank.open) {
       hit = { q, bank };
       break;
     }
     await data(
-      '/api/practice',
-      'POST',
+      "/api/practice",
+      "POST",
       { ticket: q.ticket, answer: bank.answer },
       teacher,
     );
   }
-  assert.ok(hit, '十次练习里没遇到程序阅读题，题库布局变了');
+  assert.ok(hit, "十次练习里没遇到程序阅读题，题库布局变了");
   const [status, judged] = await data(
-    '/api/practice',
-    'POST',
-    { ticket: hit.q.ticket, answer: hit.bank.answer.replace(/,/g, '，') },
+    "/api/practice",
+    "POST",
+    { ticket: hit.q.ticket, answer: hit.bank.answer.replace(/,/g, "，") },
     teacher,
   );
   assert.equal(status, 200);
@@ -514,92 +512,102 @@ test('程序阅读填空题走真实接口：全角逗号等等价写法判对�
       break;
     }
     await data(
-      '/api/practice',
-      'POST',
+      "/api/practice",
+      "POST",
       { ticket: q.ticket, answer: bank.answer },
       teacher,
     );
   }
-  assert.ok(second, '没有第二道程序阅读题可测');
+  assert.ok(second, "没有第二道程序阅读题可测");
   assert.equal(
     (
       await call(
-        '/api/practice',
-        'POST',
-        { ticket: second.q.ticket, answer: '  ' },
+        "/api/practice",
+        "POST",
+        { ticket: second.q.ticket, answer: "  " },
         teacher,
       )
     ).status,
     400,
   );
   const [, wrong] = await data(
-    '/api/practice',
-    'POST',
-    { ticket: second.q.ticket, answer: '9,9,9' },
+    "/api/practice",
+    "POST",
+    { ticket: second.q.ticket, answer: "9,9,9" },
     teacher,
   );
   assert.equal(wrong.correct, false);
-  const [, notes] = await data('/api/mistakes', 'GET', undefined, teacher);
+  const [, notes] = await data("/api/mistakes", "GET", undefined, teacher);
   const note = notes.find((n) => n.note.includes(second.bank.text));
-  assert.ok(note, '程序阅读题错答没有进错题本');
+  assert.ok(note, "程序阅读题错答没有进错题本");
   assert.match(note.note, /参考答案/);
 });
 
-test('排位赛：人机 AI 降级题库、判题通过加星、真人匹配比例判胜负、段位榜', async () => {
+test("排位赛：人机 AI 降级题库、判题通过加星、真人匹配比例判胜负、段位榜", async () => {
   upstreamError = true; // AI 出题不可用 → 必须自动退回内置题库
-  cookieA = await login('student_a'); // 早先用例退出过登录；student_b 密码已被改为 Replacement-Password-456!
+  cookieA = await login("student_a"); // 早先用例退出过登录；student_b 密码已被改为 Replacement-Password-456!
   {
-    const r = await call('/api/login', 'POST', {
-      id: 'student_b',
-      password: 'Replacement-Password-456!',
+    const r = await call("/api/login", "POST", {
+      id: "student_b",
+      password: "Replacement-Password-456!",
     });
     assert.equal(r.status, 200);
-    cookieB = r.headers.get('set-cookie').split(';')[0];
+    cookieB = r.headers.get("set-cookie").split(";")[0];
   }
-  const [joinStatus, first] = await data('/api/arena/join', 'POST', {}, cookieA);
+  const [joinStatus, first] = await data(
+    "/api/arena/join",
+    "POST",
+    {},
+    cookieA,
+  );
   assert.equal(joinStatus, 200);
-  assert.equal(first.match.status, 'wait');
+  assert.equal(first.match.status, "wait");
   assert.ok(first.match.aiLeft !== null && first.match.aiLeft >= 0);
   assert.ok(first.match.deadline > Date.now());
   assert.ok(
-    typeof first.match.secondsLeft === 'number' &&
+    typeof first.match.secondsLeft === "number" &&
       first.match.secondsLeft > 500 &&
       first.match.secondsLeft <= 600,
-    '服务端应下发剩余秒数（默认 10 分钟局）',
+    "服务端应下发剩余秒数（默认 10 分钟局）",
   );
   assert.ok(first.match.question.description);
-  assert.ok(first.rank.tier, '段位信息缺失');
+  assert.ok(first.rank.tier, "段位信息缺失");
   // 同一时刻只有他一人排队 → 超时后自动变成同段位 AI 对手
-  await new Promise((r) => setTimeout(r, 1600));
-  const [, solo] = await data('/api/arena/status', 'GET', undefined, cookieA);
-  assert.equal(solo.match.status, 'play');
+  await new Promise((r) => setTimeout(r, 2500));
+  const [, solo] = await data("/api/arena/status", "GET", undefined, cookieA);
+  assert.equal(solo.match.status, "play");
   assert.equal(solo.match.ai, true);
   assert.match(solo.match.opponent.name, /^AI对手/);
-  const [, bankView] = await data('/api/teacher/arena', 'GET', undefined, teacher);
+  const [, bankView] = await data(
+    "/api/teacher/arena",
+    "GET",
+    undefined,
+    teacher,
+  );
   assert.equal(
     bankView.questions.find((q) => q.id === solo.match.question.id).source,
-    'bank',
-    'AI 不可用时没有退回题库',
+    "bank",
+    "AI 不可用时没有退回题库",
   );
   const [, lost] = await data(
-    '/api/arena/answer',
-    'POST',
-    { matchId: solo.match.id, code: 'int main(){return 0;}' },
+    "/api/arena/answer",
+    "POST",
+    { matchId: solo.match.id, code: "int main(){return 0;}" },
     cookieA,
   );
-  assert.equal(lost.match.judge.stage, '运行');
+  assert.equal(lost.match.judge.stage, "运行");
   assert.ok(lost.match.judge.passed < lost.match.judge.total);
   assert.equal(lost.match.result.win, false);
   assert.equal(lost.rank.losses, first.rank.losses + 1);
-  assert.ok(lost.rank.stars >= first.rank.stars, '输了不应扣星');
+  assert.ok(lost.rank.stars >= first.rank.stars, "输了不应扣星");
   // 第二次：直接提交题库参考答案 → 判胜 +1 星
-  const [, again] = await data('/api/arena/join', 'POST', {}, cookieA);
+  const [, again] = await data("/api/arena/join", "POST", {}, cookieA);
   await new Promise((r) => setTimeout(r, 1600));
-  const [, second] = await data('/api/arena/status', 'GET', undefined, cookieA);
+  const [, second] = await data("/api/arena/status", "GET", undefined, cookieA);
   // 参考答案直接取自题目存档（题库扩充后不必再维护一张写死的映射表）。
   const [, soloArch] = await data(
-    '/api/teacher/arena',
-    'GET',
+    "/api/teacher/arena",
+    "GET",
     undefined,
     teacher,
   );
@@ -608,71 +616,75 @@ test('排位赛：人机 AI 降级题库、判题通过加星、真人匹配比�
   )?.answer;
   assert.ok(answerCode, `题目没有参考答案：${second.match.question.title}`);
   const [, won] = await data(
-    '/api/arena/answer',
-    'POST',
+    "/api/arena/answer",
+    "POST",
     { matchId: second.match.id, code: answerCode },
     cookieA,
   );
   assert.equal(won.match.judge.passed, won.match.judge.total);
   assert.equal(won.match.result.win, true);
   assert.ok(won.rank.wins >= 1);
-  const [, secondView] = await data('/api/teacher/arena', 'GET', undefined, teacher);
+  const [, secondView] = await data(
+    "/api/teacher/arena",
+    "GET",
+    undefined,
+    teacher,
+  );
   assert.ok(
     secondView.answers.some((a) => a.code === answerCode),
-    '学生答案没有存档',
+    "学生答案没有存档",
   );
   assert.ok(
-    secondView.matches.some((m) => m.id === second.match.id && m.status === 'over'),
-    '对局没有收尾',
+    secondView.matches.some(
+      (m) => m.id === second.match.id && m.status === "over",
+    ),
+    "对局没有收尾",
   );
   // 真人匹配：B 先入池，A 入池时应与 B 配成同一场
-  const [, bJoin] = await data('/api/arena/join', 'POST', {}, cookieB);
-  const [, aJoin] = await data('/api/arena/join', 'POST', {}, cookieA);
-  assert.equal(aJoin.match.status, 'play');
+  const [, bJoin] = await data("/api/arena/join", "POST", {}, cookieB);
+  const [, aJoin] = await data("/api/arena/join", "POST", {}, cookieA);
+  assert.equal(aJoin.match.status, "play");
   assert.equal(aJoin.match.ai, false);
   assert.equal(aJoin.match.id, bJoin.match.id);
   assert.equal(aJoin.match.question.id, bJoin.match.question.id);
-  const [, arch] = await data('/api/teacher/arena', 'GET', undefined, teacher);
+  const [, arch] = await data("/api/teacher/arena", "GET", undefined, teacher);
   const humanAnswer = arch.questions.find(
     (q) => q.id === aJoin.match.question.id,
   ).answer;
   const [, bWrong] = await data(
-    '/api/arena/answer',
-    'POST',
-    { matchId: aJoin.match.id, code: 'int main(){return 0;}' },
+    "/api/arena/answer",
+    "POST",
+    { matchId: aJoin.match.id, code: "int main(){return 0;}" },
     cookieB,
   );
-  assert.ok(
-    !bWrong.match.result.win,
-    '一方未提交时不应先判定胜负',
-  );
-  assert.ok(bWrong.match.result.pending, '应先处于等待对手提交的状态');
+  assert.ok(!bWrong.match.result.win, "一方未提交时不应先判定胜负");
+  assert.ok(bWrong.match.result.pending, "应先处于等待对手提交的状态");
   const [, aRight] = await data(
-    '/api/arena/answer',
-    'POST',
+    "/api/arena/answer",
+    "POST",
     { matchId: aJoin.match.id, code: humanAnswer },
     cookieA,
   );
   assert.equal(aRight.match.result.win, true);
-  assert.ok(typeof aRight.match.result.myUsed === 'number');
-  assert.ok(typeof aRight.match.result.opponentUsed === 'number');
+  assert.ok(typeof aRight.match.result.myUsed === "number");
+  assert.ok(typeof aRight.match.result.opponentUsed === "number");
   // 再来一局：双方都交参考答案 → 比用时，B 先交卷所以 A 这局不胜
-  const [, bJoin2] = await data('/api/arena/join', 'POST', {}, cookieB);
-  const [, aJoin2] = await data('/api/arena/join', 'POST', {}, cookieA);
-  const [, arch2] = await data('/api/teacher/arena', 'GET', undefined, teacher);
+  const [, bJoin2] = await data("/api/arena/join", "POST", {}, cookieB);
+  const [, aJoin2] = await data("/api/arena/join", "POST", {}, cookieA);
+  const [, arch2] = await data("/api/teacher/arena", "GET", undefined, teacher);
   const ans2 = arch2.questions.find(
     (q) => q.id === aJoin2.match.question.id,
   ).answer;
   await data(
-    '/api/arena/answer',
-    'POST',
+    "/api/arena/answer",
+    "POST",
     { matchId: aJoin2.match.id, code: ans2 },
     cookieB,
   );
   await new Promise((r) => setTimeout(r, 30));
   const [, aLate] = await data(
-    '/api/arena/answer',
-    'POST',
+    "/api/arena/answer",
+    "POST",
     { matchId: aJoin2.match.id, code: ans2 },
     cookieA,
   );
@@ -681,23 +693,164 @@ test('排位赛：人机 AI 降级题库、判题通过加星、真人匹配比�
   assert.ok(
     (aLate.match.result.opponentUsed ?? 999) <=
       (aLate.match.result.myUsed ?? 0),
-    '用时判定应认可先交卷的对手',
+    "用时判定应认可先交卷的对手",
   );
   // 排行榜：从高到低，A 至少两胜
-  const [, board] = await data('/api/rank', 'GET', undefined, cookieA);
-  assert.equal(board.class, '26计算机职教高考班');
+  const [, board] = await data("/api/rank", "GET", undefined, cookieA);
+  assert.equal(board.class, "26计算机职教高考班");
   const rows = board.rows;
   assert.ok(rows.length >= 2);
   for (let i = 1; i < rows.length; i++)
-    assert.ok(rows[i - 1].stars >= rows[i].stars, '排行榜没有按星数从高到低');
-  const me = rows.find((r) => r.id === 'student_a');
+    assert.ok(rows[i - 1].stars >= rows[i].stars, "排行榜没有按星数从高到低");
+  const me = rows.find((r) => r.id === "student_a");
   assert.ok(me.wins >= 2);
-  assert.ok('starsInTier' in me && me.starsInTier >= 1 && me.starsInTier <= 5);
-  // 排位赛提交也进入“提交代码”，标题带题号
-  const [, subs] = await data('/api/submissions', 'GET', undefined, teacher);
+  // 新体系：星数不再自动定段，所有人从青铜起步，升段只能靠晋级赛。
   assert.ok(
-    subs.some((s) => s.title.startsWith('排位赛 · ')),
-    '排位赛代码没有写入提交记录',
+    rows.every((r) => r.tier === "青铜"),
+    "段位应全部从青铜起步",
+  );
+  assert.ok(rows.every((r) => r.tierIndex === 0));
+  // 排位赛提交也进入“提交代码”，标题带题号
+  const [, subs] = await data("/api/submissions", "GET", undefined, teacher);
+  assert.ok(
+    subs.some((s) => s.title.startsWith("排位赛 · ")),
+    "排位赛代码没有写入提交记录",
   );
   upstreamError = false;
+});
+
+test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败扣 1 星", async () => {
+  const seed = (id, stars, tier) =>
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const { run } = await import('./server/db.mjs');
+         run('INSERT INTO arena_ranks(user_id,stars,wins,losses,tier,penalty,updated) VALUES(?,?,0,0,?,0,?) ON CONFLICT(user_id) DO UPDATE SET stars=excluded.stars, tier=excluded.tier, penalty=0, updated=excluded.updated',
+           process.env.SEED_ID, Number(process.env.SEED_STARS), Number(process.env.SEED_TIER), Date.now());`,
+      ],
+      {
+        env: {
+          ...env,
+          SEED_ID: id,
+          SEED_STARS: String(stars),
+          SEED_TIER: String(tier),
+        },
+        stdio: "pipe",
+      },
+    );
+  const readQuestions = (id) =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `const { get } = await import('./server/db.mjs');
+           process.stdout.write(get('SELECT questions FROM promotions WHERE user_id=? ORDER BY id DESC LIMIT 1', process.env.SEED_ID).questions);`,
+        ],
+        { env: { ...env, SEED_ID: id }, stdio: ["pipe", "pipe", "pipe"] },
+      ).toString(),
+    );
+  const dumb = "int main(){return 0;}";
+  // 星数不够 → 开局被拒。
+  seed("student_a", 3, 0);
+  const [, st0] = await data("/api/arena/status", "GET", undefined, cookieA);
+  assert.equal(st0.promotionInfo.canStart, false);
+  const [s0, badStart] = await data(
+    "/api/arena/promotion/start",
+    "POST",
+    {},
+    cookieA,
+  );
+  assert.equal(s0, 400);
+  assert.match(badStart.error, /星/);
+  // 满 10 星 → 答对两题即晋级：升白银、星数重置 1。
+  seed("student_a", 10, 0);
+  const [, st1] = await data("/api/arena/status", "GET", undefined, cookieA);
+  assert.equal(st1.promotionInfo.canStart, true);
+  const [psStatus, ps] = await data(
+    "/api/arena/promotion/start",
+    "POST",
+    {},
+    cookieA,
+  );
+  assert.equal(psStatus, 200);
+  assert.equal(ps.promotion.status, "play");
+  assert.equal(ps.promotion.total, 3);
+  const qs = readQuestions("student_a");
+  assert.equal(qs.length, 3);
+  const [, r1] = await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps.promotion.id, code: dumb },
+    cookieA,
+  );
+  assert.equal(r1.promotion.correct, 0);
+  assert.equal(r1.promotion.wrong, 1);
+  assert.equal(r1.promotion.status, "play");
+  const [, r2] = await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps.promotion.id, code: qs[1].answer },
+    cookieA,
+  );
+  assert.equal(r2.promotion.correct, 1);
+  const [, r3] = await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps.promotion.id, code: qs[2].answer },
+    cookieA,
+  );
+  assert.equal(r3.promotion.status, "over");
+  assert.equal(r3.promotion.promoted, true);
+  assert.equal(r3.promotion.newTier, "白银");
+  assert.equal(r3.rank.tier, "白银");
+  assert.equal(r3.rank.stars, 1);
+  // 晋级赛代码也进“提交代码”存档。
+  const [, subs] = await data("/api/submissions", "GET", undefined, teacher);
+  assert.ok(subs.some((s) => s.title.startsWith("晋级赛 · ")));
+  // 白银满 10 星 → 错两题：晋级失败扣 1 星。
+  seed("student_a", 10, 1);
+  const [, ps2] = await data("/api/arena/promotion/start", "POST", {}, cookieA);
+  assert.equal(ps2.promotion.tierName, "白银");
+  await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps2.promotion.id, code: dumb },
+    cookieA,
+  );
+  const [, r5] = await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps2.promotion.id, code: dumb },
+    cookieA,
+  );
+  assert.equal(r5.promotion.status, "over");
+  assert.equal(r5.promotion.promoted, false);
+  assert.equal(r5.rank.stars, 9);
+  assert.equal(r5.rank.tier, "白银");
+  // 晋级赛进行中不能开新的排位对局。
+  seed("student_b", 10, 0);
+  const [, ps3] = await data("/api/arena/promotion/start", "POST", {}, cookieB);
+  const [js, jb] = await data("/api/arena/join", "POST", {}, cookieB);
+  assert.equal(js, 409);
+  assert.match(jb.error, /晋级赛进行中/);
+  await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps3.promotion.id, code: dumb },
+    cookieB,
+  );
+  const [, r7] = await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps3.promotion.id, code: dumb },
+    cookieB,
+  );
+  assert.equal(r7.promotion.status, "over");
+  const [, st4] = await data("/api/arena/status", "GET", undefined, cookieB);
+  assert.equal(st4.promotionInfo.canStart, false);
+  assert.match(st4.promotionInfo.last.result, /晋级失败/);
 });
