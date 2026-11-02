@@ -942,6 +942,25 @@ h3 {
   overflow-wrap: anywhere;
   line-height: 1.9;
 }
+.question pre.q-code {
+  font-family: var(--font-geist-mono), ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.95rem;
+  line-height: 1.8;
+  background: #f7f4ee;
+  border-left: 4px solid #c9a227;
+  border-radius: 6px;
+  padding: 16px 18px;
+  margin: 0 0 20px;
+  overflow-x: auto;
+  white-space: pre;
+}
+.question .answer-input {
+  font-family: var(--font-geist-mono), ui-monospace, Menlo, Consolas, monospace;
+  font-size: 1rem;
+  min-height: 74px;
+  margin: 2px 0 10px;
+  background: #fff;
+}
 .topic-label {
   font-size: 0.8rem;
   color: #1c5ca4;
@@ -1168,4 +1187,64 @@ td {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* AI 工作台：已学知识点面板与代理动作卡片 */
+.knowledge-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+.knowledge-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.95rem;
+}
+.knowledge-item small {
+  color: #66798e;
+  font-size: 0.78rem;
+}
+.wb-messages {
+  margin-top: 10px;
+}
+.wb-card {
+  border: 1px solid #d7e1ea;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-top: 10px;
+  background: #f6f9fc;
+  font-size: 0.95rem;
+}
+.wb-card.picked {
+  border-color: #467198;
+  background: #eef4fa;
+  font-size: 1.05rem;
+}
+.wb-card-title {
+  font-weight: 600;
+  color: #467198;
+  margin-bottom: 6px;
+}
+.wb-options {
+  margin: 8px 0 8px 20px;
+  display: grid;
+  gap: 4px;
+}
+.wb-card pre {
+  margin: 8px 0;
+}
+.wb-card summary {
+  cursor: pointer;
+  color: #467198;
+  font-size: 0.85rem;
+}
+.wb-chip {
+  display: inline-block;
+  border: 1px solid #467198;
+  border-radius: 999px;
+  padding: 2px 10px;
+  margin: 2px 4px 2px 0;
+  font-size: 0.85rem;
+  color: #467198;
 }

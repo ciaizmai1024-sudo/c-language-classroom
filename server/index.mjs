@@ -22,7 +22,8 @@ import {
   passwordHash,
   db,
 } from './db.mjs';
-import { topics, questions, levelFor } from './questions.mjs';
+import { topics, questions, levelFor, answerAccepted } from './questions.mjs';
+import * as workbench from './workbench.mjs';
 const PORT = Number(process.env.PORT || 3000),
   HOST = process.env.HOST || '0.0.0.0';
 const ENV_BASE = (
@@ -694,7 +695,11 @@ function str(v, max = 6000) {
   return v.trim();
 }
 function topic(v) {
-  if (!topics.includes(v)) throw error(400, '请选择知识点。');
+  if (!topics.includes(v))
+    throw error(
+      400,
+      `服务器上没有这个知识点（收到“${String(v || '空')}”），请刷新页面后重新选择。`,
+    );
   return v;
 }
 function publicQuestion(q) {
@@ -704,6 +709,8 @@ function publicQuestion(q) {
     level: q.level,
     text: q.text,
     options: q.options,
+    code: q.code,
+    open: q.open,
   };
 }
 async function models(config = activeModelConfig()) {
@@ -1392,9 +1399,14 @@ export const server = http.createServer(async (req, res) => {
         );
         if (!ticket) throw error(409, '本题已提交或已过期，请获取下一题。');
         const q = questions.find((q) => q.id === ticket.question_id),
-          answer = str(d.answer, 100);
-        if (!q.options.includes(answer)) throw error(400, '请选择一个答案。');
-        const correct = answer === q.answer;
+          answer = str(d.answer, 300);
+        if (q.options.length) {
+          if (!q.options.includes(answer.trim()))
+            throw error(400, '请从选项里选一个答案。');
+        } else if (!answer.trim()) throw error(400, '请先把结果写在输入框里。');
+        const correct = q.options.length
+          ? answer.trim() === q.answer
+          : answerAccepted(q, answer);
         run('DELETE FROM tickets WHERE id=?', ticket.id);
         run(
           'INSERT INTO attempts(user_id,question_id,topic,level,correct,answer,created) VALUES(?,?,?,?,?,?,?)',
@@ -1411,7 +1423,7 @@ export const server = http.createServer(async (req, res) => {
             'INSERT INTO mistakes(user_id,topic,note,created) VALUES(?,?,?,?)',
             user.id,
             q.topic,
-            `${String(q.text)}\n我的答案：${answer}\n解析：${String(q.explanation)}`,
+            `${String(q.text)}${q.code ? '\n' + String(q.code) : ''}\n我的答案：${answer}\n参考答案：${String(q.answer)}\n解析：${String(q.explanation)}`,
             Date.now(),
           );
         return json(res, {
@@ -1448,7 +1460,7 @@ export const server = http.createServer(async (req, res) => {
             if (t) runTopicCount.set(t, (runTopicCount.get(t) || 0) + 1);
         return json(res, {
           students: all(
-            `SELECT u.id,u.name,(SELECT COUNT(*) FROM conversations c WHERE c.user_id=u.id) conversations,(SELECT COUNT(*) FROM attempts a WHERE a.user_id=u.id) attempts,(SELECT COUNT(*) FROM attempts a WHERE a.user_id=u.id AND correct=1) correct,(SELECT COUNT(*) FROM mistakes m WHERE m.user_id=u.id AND resolved=0) mistakes,(SELECT COUNT(*) FROM submissions s WHERE s.user_id=u.id) submissions,(SELECT COUNT(*) FROM run_logs r WHERE r.user_id=u.id) runs,(SELECT COUNT(*) FROM run_logs r WHERE r.user_id=u.id AND (r.ok=0 OR r.hints<>'')) run_errors FROM users u WHERE role='student' ORDER BY u.id`,
+            `SELECT u.id,u.name,u.class,(SELECT COUNT(*) FROM conversations c WHERE c.user_id=u.id) conversations,(SELECT COUNT(*) FROM attempts a WHERE a.user_id=u.id) attempts,(SELECT COUNT(*) FROM attempts a WHERE a.user_id=u.id AND correct=1) correct,(SELECT COUNT(*) FROM mistakes m WHERE m.user_id=u.id AND resolved=0) mistakes,(SELECT COUNT(*) FROM submissions s WHERE s.user_id=u.id) submissions,(SELECT COUNT(*) FROM run_logs r WHERE r.user_id=u.id) runs,(SELECT COUNT(*) FROM run_logs r WHERE r.user_id=u.id AND (r.ok=0 OR r.hints<>'')) run_errors FROM users u WHERE role='student' ORDER BY u.id`,
           ),
           topics: all(
             'SELECT topic,COUNT(*) count FROM mistakes WHERE resolved=0 GROUP BY topic',
@@ -1477,6 +1489,51 @@ export const server = http.createServer(async (req, res) => {
             : all(
                 'SELECT id,user_id,stage,ok,hints,topics,stdin,created FROM run_logs ORDER BY id DESC LIMIT 500',
               ),
+        );
+      }
+      if (path === '/api/teacher/knowledge' && req.method === 'GET') {
+        if (user.role !== 'teacher') throw error(403, '此页面仅供教师使用。');
+        const cls = String(url.searchParams.get('class') ?? '').slice(0, 60),
+          course =
+            String(url.searchParams.get('course') ?? '').slice(0, 60) ||
+            workbench.DEFAULT_COURSE;
+        return json(res, {
+          classes: workbench.classes(),
+          course,
+          items: workbench.knowledgeState(cls, course),
+        });
+      }
+      if (path === '/api/teacher/knowledge' && req.method === 'POST') {
+        if (user.role !== 'teacher') throw error(403, '此页面仅供教师使用。');
+        const d = await body(req),
+          cls =
+            typeof d.class === 'string' ? d.class.slice(0, 60) : '',
+          course =
+            typeof d.course === 'string' && d.course.trim()
+              ? d.course.trim().slice(0, 60)
+              : workbench.DEFAULT_COURSE;
+        topic(d.topic);
+        workbench.setKnowledge(cls, course, d.topic, !!d.learned);
+        return json(res, { items: workbench.knowledgeState(cls, course) });
+      }
+      if (path === '/api/workbench/history' && req.method === 'GET') {
+        if (user.role !== 'teacher') throw error(403, '此页面仅供教师使用。');
+        return json(res, workbench.history(user.id));
+      }
+      if (path === '/api/workbench/chat' && req.method === 'POST') {
+        if (user.role !== 'teacher') throw error(403, '此页面仅供教师使用。');
+        limited(
+          `workbench:${user.id}`,
+          10,
+          60000,
+          '工作台请求较多，请稍候几秒再试。',
+        );
+        return json(
+          res,
+          await workbench.chat(user, await body(req), {
+            modelConfig: activeModelConfig,
+            headers,
+          }),
         );
       }
       throw error(404, '接口不存在。');

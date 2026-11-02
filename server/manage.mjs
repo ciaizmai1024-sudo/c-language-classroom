@@ -1,7 +1,7 @@
 import { all, run, passwordHash } from './db.mjs';
 import { readFileSync } from 'node:fs';
 const [command, id, name, role = 'student'] = process.argv.slice(2);
-if (command === 'list') console.table(all('SELECT id,name,role FROM users'));
+if (command === 'list') console.table(all('SELECT id,name,role,class FROM users'));
 else if (command === 'create') {
   if (
     !id ||
@@ -14,11 +14,12 @@ else if (command === 'create') {
   if (!password || password.length < 10)
     throw Error('请通过 ACCOUNT_PASSWORD 设置至少 10 位密码');
   run(
-    'INSERT INTO users(id,name,password,role) VALUES(?,?,?,?)',
+    "INSERT INTO users(id,name,password,role,class) VALUES(?,?,?,?,?)",
     id,
     name,
     await passwordHash(password),
     role,
+    role === 'student' ? '26计算机职教高考班' : '',
   );
   console.log(`已创建 ${id} (${role})`);
 } else if (command === 'reset') {
@@ -55,7 +56,7 @@ else if (command === 'create') {
   try {
     for (const row of ready)
       run(
-        "INSERT INTO users(id,name,password,role) VALUES(?,?,?,'student')",
+        "INSERT INTO users(id,name,password,role,class) VALUES(?,?,?,'student','26计算机职教高考班')",
         ...row,
       );
     db.exec('COMMIT');

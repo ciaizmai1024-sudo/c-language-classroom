@@ -32,7 +32,14 @@ import {
   TableCell,
   TableBody,
 } from '@/components/ui/table';
-const topics = ['输入输出与运算符', '选择结构', '循环结构', '数组', '函数'];
+const topics = [
+  '输入输出与运算符',
+  '运算与表达式',
+  '选择结构',
+  '循环结构',
+  '数组',
+  '函数',
+];
 const modes = ['启发式答疑', '程序调试', '同类练习'];
 const levels = ['', '基础巩固', '进阶练习', '综合应用'];
 type User = { id: string; name: string; role: string };
@@ -51,6 +58,8 @@ type Question = {
   level: number;
   text: string;
   options: string[];
+  code: string;
+  open: boolean;
   ticket: string;
   repeated: boolean;
 };
@@ -90,6 +99,7 @@ type Records = {
   students: {
     id: string;
     name: string;
+    class: string;
     conversations: number;
     attempts: number;
     correct: number;
@@ -113,6 +123,51 @@ type Records = {
   }[];
   attempts: unknown[];
 };
+type KnowledgeItem = { topic: string; learned: boolean; updated: number };
+type KnowledgeState = {
+  classes: string[];
+  course: string;
+  items: KnowledgeItem[];
+};
+type WBQuestion = {
+  id: string;
+  topic: string;
+  level: number;
+  text: string;
+  code: string;
+  options: string[];
+  answer: string;
+  explanation: string;
+  open: boolean;
+  ai?: boolean;
+};
+type WBAction = {
+  type: string;
+  text: string;
+  data?: {
+    student?: { id: string; name: string; class: string };
+    question?: WBQuestion;
+    items?: KnowledgeItem[];
+    topic?: string;
+    learned?: boolean;
+  };
+};
+type WBChatResult = { reply: string; actions: WBAction[] };
+type WBMessage = {
+  id: number;
+  role: string;
+  content: string;
+  detail: string;
+  created: number;
+};
+function parseActions(detail: string): WBAction[] {
+  try {
+    const v: unknown = JSON.parse(detail || '[]');
+    return Array.isArray(v) ? (v as WBAction[]) : [];
+  } catch {
+    return [];
+  }
+}
 async function api<T>(
   path: string,
   method = 'GET',
@@ -187,6 +242,55 @@ function MessageText({ text }: { text: string }) {
     </div>
   );
 }
+function WorkbenchCard({ action }: { action: WBAction }) {
+  const q = action.data?.question,
+    student = action.data?.student;
+  if (action.type === 'question' && q)
+    return (
+      <div className="wb-card">
+        <p className="wb-card-title">
+          {q.ai ? 'AI 原创题' : '题库原创练习'} · {q.topic}
+        </p>
+        <p>{q.text}</p>
+        {q.code ? (
+          <pre>
+            <code>{q.code}</code>
+          </pre>
+        ) : null}
+        {q.options?.length ? (
+          <ol className="wb-options">
+            {q.options.map((o) => (
+              <li key={o}>{o}</li>
+            ))}
+          </ol>
+        ) : (
+          <p className="muted">（简答 / 程序阅读题）</p>
+        )}
+        <details>
+          <summary>查看答案与讲解（建议抽到学生作答后再展开）</summary>
+          <p>答案：{q.answer}</p>
+          {q.explanation ? <p>{q.explanation}</p> : null}
+        </details>
+      </div>
+    );
+  if (action.type === 'pick_student' && student)
+    return (
+      <div className="wb-card picked">
+        🎯 已抽中学生：<b>{student.name}</b>（学号 {student.id}）
+      </div>
+    );
+  if (action.type === 'knowledge_list' && action.data?.items?.length)
+    return (
+      <div className="wb-card">
+        {action.data.items.map((item) => (
+          <span className="wb-chip" key={item.topic}>
+            {item.topic}
+          </span>
+        ))}
+      </div>
+    );
+  return null;
+}
 export default function Home() {
   const [user, setUser] = useState<User | null>(null),
     [checking, setChecking] = useState(true),
@@ -226,6 +330,19 @@ export default function Home() {
     [answer, setAnswer] = useState(''),
     [result, setResult] = useState<Result | null>(null),
     [practiceTopic, setPracticeTopic] = useState('循环结构');
+  const [kb, setKb] = useState<KnowledgeState | null>(null),
+    [wbClass, setWbClass] = useState(''),
+    [wbCourse, setWbCourse] = useState(''),
+    [wbMessages, setWbMessages] = useState<WBMessage[]>([]),
+    [wbInput, setWbInput] = useState(''),
+    [wbSending, setWbSending] = useState(false);
+  // 知识点下拉列表以服务器题库为准（/api/progress 每个知识点一行），
+  // 避免前端写死的列表与服务器不一致（选了一个却被服务器拒绝）。
+  const topicChoices = progress.length ? progress.map((p) => p.topic) : topics;
+  const chatTopic = topicChoices.includes(topic) ? topic : topicChoices[0];
+  const practiceChoice = topicChoices.includes(practiceTopic)
+    ? practiceTopic
+    : topicChoices[0];
   const abort = useRef<AbortController | null>(null),
     end = useRef<HTMLDivElement>(null),
     streaming = useRef(false),
@@ -258,6 +375,59 @@ export default function Home() {
   }
   async function loadSubmissions() {
     setSubmissions(await api<Submission[]>('/submissions'));
+  }
+  async function loadKnowledge(cls = wbClass) {
+    const state = await api<KnowledgeState>(
+      '/teacher/knowledge?class=' + encodeURIComponent(cls || ''),
+    );
+    setKb(state);
+    setWbCourse(state.course);
+    if (!cls && state.classes[0]) setWbClass(state.classes[0]);
+  }
+  async function loadWorkbench() {
+    setWbMessages(await api<WBMessage[]>('/workbench/history'));
+  }
+  async function toggleKnowledge(topic: string, learned: boolean) {
+    await api('/teacher/knowledge', 'POST', {
+      class: wbClass,
+      course: wbCourse,
+      topic,
+      learned,
+    });
+    await loadKnowledge(wbClass);
+  }
+  async function sendWorkbench(e: { preventDefault(): void }) {
+    e.preventDefault();
+    const value = wbInput.trim();
+    if (!value || wbSending) return;
+    setWbSending(true);
+    setError('');
+    try {
+      const r = await api<WBChatResult>('/workbench/chat', 'POST', {
+        message: value,
+        class: wbClass,
+        course: wbCourse,
+      });
+      const now = Date.now();
+      setWbMessages((current) => [
+        ...current,
+        { id: now, role: 'user', content: value, detail: '', created: now },
+        {
+          id: now + 1,
+          role: 'assistant',
+          content: r.reply,
+          detail: JSON.stringify(r.actions),
+          created: now,
+        },
+      ]);
+      setWbInput('');
+      if (r.actions.some((a) => a.type === 'mark'))
+        await loadKnowledge(wbClass);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setWbSending(false);
+    }
   }
   async function submitCode() {
     lockCodeButtons();
@@ -452,7 +622,10 @@ export default function Home() {
     try {
       let c = active;
       if (!c) {
-        c = await api<Conversation>('/conversations', 'POST', { topic, mode });
+        c = await api<Conversation>('/conversations', 'POST', {
+          topic: chatTopic,
+          mode,
+        });
         setActive(c);
       }
       setInput('');
@@ -533,7 +706,7 @@ export default function Home() {
     await act(async () => {
       setQuestion(
         await api<Question>(
-          '/practice?topic=' + encodeURIComponent(practiceTopic),
+          '/practice?topic=' + encodeURIComponent(practiceChoice),
         ),
       );
       setAnswer('');
@@ -686,6 +859,11 @@ export default function Home() {
                 );
               if (v === 'homework') act(loadHomework);
               if (v === 'code') act(loadSubmissions);
+              if (v === 'ai' && !kb)
+                void act(async () => {
+                  await loadKnowledge();
+                  await loadWorkbench();
+                });
             }
           }}
         >
@@ -711,6 +889,11 @@ export default function Home() {
             {user.role === 'teacher' && (
               <TabsTrigger value="teacher" disabled={sending}>
                 教师概览
+              </TabsTrigger>
+            )}
+            {user.role === 'teacher' && (
+              <TabsTrigger value="ai" disabled={sending}>
+                AI工作台
               </TabsTrigger>
             )}
             <TabsTrigger value="settings" disabled={sending}>
@@ -770,8 +953,8 @@ export default function Home() {
                 <div className="chat-toolbar">
                   <Choice
                     label="知识点"
-                    value={topic}
-                    values={topics}
+                    value={chatTopic}
+                    values={topicChoices}
                     onChange={setTopic}
                     disabled={!!active || sending}
                   />
@@ -846,7 +1029,7 @@ export default function Home() {
                             onClick={() =>
                               act(async () => {
                                 await api('/mistakes', 'POST', {
-                                  topic: active?.topic || topic,
+                                  topic: active?.topic || chatTopic,
                                   note: (
                                     (messages[i - 1]?.content || '') +
                                     '\n\n' +
@@ -1231,8 +1414,8 @@ export default function Home() {
                 </div>
                 <Choice
                   label="知识点"
-                  value={practiceTopic}
-                  values={topics}
+                  value={practiceChoice}
+                  values={topicChoices}
                   onChange={(v) => {
                     setPracticeTopic(v);
                     setQuestion(null);
@@ -1242,35 +1425,57 @@ export default function Home() {
                 />
               </div>
               <p className="muted">
-                内置 15 道原创示例题，每个知识点每级 1
+                内置 44 道原创题：“运算与表达式”每级 8–11 题，其中 6
+                道是程序阅读填空题（取自教材项目三）；其余知识点每级 1
                 题，会重复出现。当前记录用于验证教学流程，不作为正式能力测评。
               </p>
-              {!question ? (
+              {!question || question.topic !== practiceChoice ? (
                 <Button disabled={pending} onClick={loadQuestion}>
                   开始练习
                 </Button>
               ) : (
                 <div className="question">
                   <span className="topic-label">
-                    {question.topic} · {levels[question.level]} · 原创题
+                    {question.topic} · {levels[question.level]} ·{' '}
+                    {question.open ? '程序阅读题' : '原创选择题'}
                     {question.repeated ? ' · 复习题' : ''}
                   </span>
                   <h3>{question.text}</h3>
-                  <RadioGroup
-                    aria-label="选择答案"
-                    value={answer}
-                    onValueChange={(v) => setAnswer(String(v))}
-                    disabled={!!result || pending}
-                  >
-                    {question.options.map((o, i) => (
-                      <label className="answer-choice" key={o}>
-                        <RadioGroupItem value={o} />
-                        <span>
-                          {String.fromCharCode(65 + i)}. {o}
-                        </span>
-                      </label>
-                    ))}
-                  </RadioGroup>
+                  {question.code ? (
+                    <pre className="q-code">{question.code}</pre>
+                  ) : null}
+                  {question.open ? (
+                    <>
+                      <Textarea
+                        className="answer-input"
+                        aria-label="填写程序输出结果"
+                        value={answer}
+                        rows={2}
+                        placeholder="按题目要求写出结果，只写结果（全角逗号也能识别）"
+                        onChange={(e) => setAnswer(e.target.value)}
+                        disabled={!!result || pending}
+                      />
+                      <p className="muted">
+                        程序阅读题：先在本子上逐个变量推一遍，再把结果填进来。
+                      </p>
+                    </>
+                  ) : (
+                    <RadioGroup
+                      aria-label="选择答案"
+                      value={answer}
+                      onValueChange={(v) => setAnswer(String(v))}
+                      disabled={!!result || pending}
+                    >
+                      {question.options.map((o, i) => (
+                        <label className="answer-choice" key={o}>
+                          <RadioGroupItem value={o} />
+                          <span>
+                            {String.fromCharCode(65 + i)}. {o}
+                          </span>
+                        </label>
+                      ))}
+                    </RadioGroup>
+                  )}
                   {!result ? (
                     <Button
                       disabled={!answer || pending}
@@ -1294,7 +1499,8 @@ export default function Home() {
                         {result.correct ? '回答正确' : '再看一下这个知识点'}
                       </h3>
                       <p>
-                        答案：{result.answer}。{result.explanation}
+                        {question.open ? '参考答案：' : '答案：'}
+                        {result.answer}。{result.explanation}
                       </p>
                       {!result.correct && <p>本题已自动加入错题本。</p>}
                       <Button onClick={loadQuestion} disabled={pending}>
@@ -1415,6 +1621,7 @@ export default function Home() {
                         {[
                           '学号',
                           '姓名',
+                          '班级',
                           '对话数',
                           '练习题次',
                           '答对题次',
@@ -1432,6 +1639,7 @@ export default function Home() {
                         <TableRow key={s.id}>
                           <TableCell>{s.id}</TableCell>
                           <TableCell>{s.name}</TableCell>
+                          <TableCell>{s.class}</TableCell>
                           <TableCell>{s.conversations}</TableCell>
                           <TableCell>{s.attempts}</TableCell>
                           <TableCell>{s.correct}</TableCell>
@@ -1526,6 +1734,127 @@ export default function Home() {
                 </>
               )}
             </section>
+          </TabsContent>
+          <TabsContent value="ai">
+            <div className="chat-layout">
+              <section className="history-panel">
+                <h2>已学知识点</h2>
+                <p className="muted">
+                  按班级和课程保存；代理出题、追问时会使用“最近学的知识点”。勾选后，可直接对代理说“AI生成最新知识点题目抽一名学生回答”。
+                </p>
+                {kb?.classes.length ? (
+                  <Choice
+                    label="班级"
+                    value={wbClass}
+                    values={kb.classes}
+                    onChange={(v) => {
+                      setWbClass(v);
+                      void act(() => loadKnowledge(v));
+                    }}
+                    disabled={wbSending}
+                  />
+                ) : null}
+                <div className="choice">
+                  <span>课程</span>
+                  <Input
+                    aria-label="课程"
+                    value={wbCourse}
+                    maxLength={60}
+                    onChange={(e) => setWbCourse(e.target.value)}
+                    onBlur={() => act(() => loadKnowledge(wbClass))}
+                  />
+                </div>
+                <div className="knowledge-list">
+                  {(kb?.items ?? topics.map((t) => ({ topic: t, learned: false, updated: 0 }))).map(
+                    (item) => (
+                      <label className="knowledge-item" key={item.topic}>
+                        <input
+                          type="checkbox"
+                          checked={item.learned}
+                          onChange={(e) =>
+                            act(() =>
+                              toggleKnowledge(item.topic, e.target.checked),
+                            )
+                          }
+                          disabled={pending || wbSending}
+                        />
+                        <span>{item.topic}</span>
+                        <small>
+                          {item.learned && item.updated
+                            ? formatTime(item.updated)
+                            : item.learned
+                              ? '已学'
+                              : '未学'}
+                        </small>
+                      </label>
+                    ),
+                  )}
+                </div>
+              </section>
+              <section className="content-panel">
+                <h2>与代理对话</h2>
+                <div className="wb-messages">
+                  {!wbMessages.length && (
+                    <p className="empty-state">
+                      可以这样命令代理：“随机抽一名学生”“AI生成最新知识点题目抽一名学生回答”“已学知识点有哪些”“今天讲了循环结构，标记为已学”。
+                    </p>
+                  )}
+                  {wbMessages.map((m) => (
+                    <article
+                      className={'message ' + (m.role === 'user' ? 'user' : 'assistant')}
+                      key={m.id}
+                    >
+                      <div className="message-label">
+                        {m.role === 'user' ? '我' : 'AI工作台'} ·{' '}
+                        {formatTime(m.created)}
+                      </div>
+                      <MessageText text={m.content} />
+                      {m.role === 'assistant'
+                        ? parseActions(m.detail).map((action, i) => (
+                            <WorkbenchCard action={action} key={i} />
+                          ))
+                        : null}
+                    </article>
+                  ))}
+                  {wbSending && (
+                    <article className="message assistant">
+                      <div className="message-label">AI工作台</div>
+                      <MessageText text="正在思考 / 执行动作……" />
+                    </article>
+                  )}
+                </div>
+                <form className="composer" onSubmit={sendWorkbench}>
+                  <Textarea
+                    aria-label="对代理说"
+                    placeholder="例如：随机抽一名学生；AI生成最新知识点题目抽一名学生回答…"
+                    value={wbInput}
+                    onChange={(e) => setWbInput(e.target.value)}
+                    maxLength={2000}
+                    disabled={wbSending}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'Enter' &&
+                        (e.ctrlKey || e.metaKey) &&
+                        !e.nativeEvent.isComposing
+                      ) {
+                        e.preventDefault();
+                        e.currentTarget.form?.requestSubmit();
+                      }
+                    }}
+                  />
+                  <div className="composer-bottom">
+                    <span>
+                      代理只能调用抽人、出题等白名单动作，不会修改任何代码。
+                      <small>Ctrl / ⌘ + Enter 发送</small>
+                    </span>
+                    <Button type="submit" disabled={!wbInput.trim() || wbSending}>
+                      {wbSending ? '执行中…' : <ArrowUp />}
+                      {wbSending ? '' : '发送'}
+                    </Button>
+                  </div>
+                </form>
+              </section>
+            </div>
           </TabsContent>
           <TabsContent value="settings">
             {user.role === 'teacher' && (
