@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS arena_questions (id INTEGER PRIMARY KEY, class TEXT N
 CREATE TABLE IF NOT EXISTS arena_matches (id INTEGER PRIMARY KEY, class TEXT NOT NULL DEFAULT '', user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, user_b TEXT NOT NULL DEFAULT '', ai INTEGER NOT NULL DEFAULT 0, question_id INTEGER NOT NULL REFERENCES arena_questions(id), status TEXT NOT NULL DEFAULT 'wait' CHECK(status IN ('wait','play','over')), winner TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS arena_answers (id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES arena_matches(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, code TEXT NOT NULL, passed INTEGER NOT NULL, total INTEGER NOT NULL, created INTEGER NOT NULL, UNIQUE (match_id, user_id));
 CREATE INDEX IF NOT EXISTS arena_matches_status_created ON arena_matches(status, created);
+CREATE TABLE IF NOT EXISTS exams (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, class TEXT NOT NULL DEFAULT '', count INTEGER NOT NULL DEFAULT 0, avg REAL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS exam_scores (exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, score REAL NOT NULL, PRIMARY KEY (exam_id, user_id));
+CREATE INDEX IF NOT EXISTS exam_scores_user ON exam_scores(user_id, exam_id);
+CREATE TABLE IF NOT EXISTS exam_ai (user_id TEXT PRIMARY KEY, analysis TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 `);
 // 迁移：学生账号补充班级字段，并把在校学生统一归入默认班级。
 if (

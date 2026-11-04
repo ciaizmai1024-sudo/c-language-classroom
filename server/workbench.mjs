@@ -89,7 +89,11 @@ function recentlyUsed(userId) {
 
 // ---------- 模型调用（非流式，仅供工作台） ----------
 
-export async function complete(ctx, messages, { maxTokens = 800, temperature = 0.4 }) {
+export async function complete(
+  ctx,
+  messages,
+  { maxTokens = 800, temperature = 0.4, timeoutMs = 0 },
+) {
   const config = ctx.modelConfig();
   if (!config.model)
     throw Error('未指定模型，请在“账号设置”或 .env 的 OMLX_MODEL 中配置。');
@@ -103,7 +107,9 @@ export async function complete(ctx, messages, { maxTokens = 800, temperature = 0
       max_tokens: maxTokens,
       temperature,
     }),
-    signal: AbortSignal.timeout(Number(process.env.WORKBENCH_TIMEOUT_MS || 45000)),
+    signal: AbortSignal.timeout(
+      timeoutMs || Number(process.env.WORKBENCH_TIMEOUT_MS || 45000),
+    ),
   });
   if (!r.ok) throw Error(`模型接口返回 HTTP ${r.status}`);
   const j = await r.json();

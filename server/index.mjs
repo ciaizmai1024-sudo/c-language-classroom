@@ -25,6 +25,7 @@ import {
 import { topics, questions, levelFor, answerAccepted } from "./questions.mjs";
 import * as workbench from "./workbench.mjs";
 import * as arena from "./arena.mjs";
+import * as exam from "./exam.mjs";
 const PORT = Number(process.env.PORT || 3000),
   HOST = process.env.HOST || "0.0.0.0";
 const ENV_BASE = (
@@ -1559,6 +1560,59 @@ export const server = http.createServer(async (req, res) => {
             "SELECT id,user_id,tier,status,correct,wrong,result,created,ended FROM promotions ORDER BY id DESC LIMIT 100",
           ),
         });
+      }
+      // 考试成绩：导入 Excel、历次对比表、AI 单人/全班分析。
+      if (path === "/api/teacher/exams" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        const cls = String(url.searchParams.get("class") ?? "").slice(0, 60);
+        return json(res, exam.table(cls));
+      }
+      if (path === "/api/teacher/exams/import" && req.method === "POST") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        limited(`exam-import:${user.id}`, 6, 60000, "导入较频繁，请稍候再试。");
+        const data = JSON.parse(
+          (await rawBody(req, 12 * 1024 * 1024)).toString(),
+        );
+        const buf = Buffer.from(String(data.file || ""), "base64");
+        if (!buf.length) throw error(400, "没有收到文件内容。");
+        const imported = exam.importScores(buf, String(data.name || ""));
+        logLine(
+          `成绩导入 ${user.id} ${user.name} ${imported.map((i) => `${i.name}(${i.count}人)`).join("、")}`,
+        );
+        return json(res, { imported, table: exam.table("") });
+      }
+      if (path === "/api/teacher/exams/remove" && req.method === "POST") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        const d = await body(req);
+        const r = exam.removeExam(d.id);
+        logLine(`删除考试成绩 ${user.id} ${r.removed}`);
+        return json(res, r);
+      }
+      if (path === "/api/teacher/exams/analyze" && req.method === "POST") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        limited(`exam-ai:${user.id}`, 12, 60000, "AI 分析较多，请稍候再试。");
+        const d = await body(req);
+        logLine(`成绩 AI 分析 ${user.id} 学生 ${d.userId}`);
+        return json(
+          res,
+          await exam.analyze(user, d, {
+            modelConfig: activeModelConfig,
+            headers,
+          }),
+        );
+      }
+      if (path === "/api/teacher/exams/analyze-class" && req.method === "POST") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        limited(`exam-ai-class:${user.id}`, 4, 60000, "全班分析较多，请稍候再试。");
+        const d = await body(req).catch(() => ({}));
+        logLine(`全班成绩 AI 分析 ${user.id} ${user.name}`);
+        return json(
+          res,
+          await exam.analyzeClass(user, d || {}, {
+            modelConfig: activeModelConfig,
+            headers,
+          }),
+        );
       }
       if (path === "/api/rank" && req.method === "GET") {
         let cls = String(url.searchParams.get("class") ?? "").slice(0, 60);

@@ -102,10 +102,27 @@ before(async () => {
     if (req.url === "/v1/chat/completions") {
       let body = "";
       for await (const c of req) body += c;
-      seen.push(JSON.parse(body));
+      const payload = JSON.parse(body);
+      seen.push(payload);
       if (upstreamError) {
         res.writeHead(500);
         return res.end("private upstream diagnostics");
+      }
+      if (payload.stream !== true) {
+        // 非流式（成绩 AI 分析等工作台类请求）：直接返回一条固定 completion。
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "## 总体判断\n数据完整。\n## 进步点\n练习正确率上升。\n## 不足\n排位用例通过率低。\n## 建议\n多练基础题。",
+                },
+              },
+            ],
+          }),
+        );
       }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.write(
@@ -944,4 +961,188 @@ test("排位赛答题局：青铜低星对局不写代码，3 道选择题或 2 
   assert.ok(j3.match.question.items.length > 0);
   await data("/api/arena/leave", "POST", {}, cookieB);
   upstreamError = false;
+});
+
+// ---------- 成绩导入用的最小 xlsx 构造（无压缩 zip + sharedStrings） ----------
+function crc32(buf) {
+  const table = [];
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  let crc = 0xffffffff;
+  for (const b of buf) crc = table[(crc ^ b) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function zipStore(entries) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  const total = Object.keys(entries).length;
+  for (const [name, content] of Object.entries(entries)) {
+    const nb = Buffer.from(name, "utf8");
+    const cb = Buffer.from(content, "utf8");
+    const crc = crc32(cb);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(cb.length, 18);
+    lh.writeUInt32LE(cb.length, 22);
+    lh.writeUInt16LE(nb.length, 26);
+    parts.push(lh, nb, cb);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(cb.length, 20);
+    ch.writeUInt32LE(cb.length, 24);
+    ch.writeUInt16LE(nb.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    central.push(ch, nb);
+    offset += lh.length + nb.length + cb.length;
+  }
+  const data = Buffer.concat(parts);
+  const cd = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(total, 8);
+  eocd.writeUInt16LE(total, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(data.length, 16);
+  return Buffer.concat([data, cd, eocd]);
+}
+function makeXlsx(rows) {
+  const esc = (s) =>
+    String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const shared = [];
+  const idx = new Map();
+  const sheet = rows
+    .map((row, r) => {
+      const cells = row
+        .map((v, c) => {
+          if (v === "" || v == null) return "";
+          const ref = `${String.fromCharCode(65 + c)}${r + 1}`;
+          let s = idx.get(v);
+          if (s === undefined) {
+            s = shared.length;
+            idx.set(v, s);
+            shared.push(v);
+          }
+          return `<c r="${ref}" t="s"><v>${s}</v></c>`;
+        })
+        .join("");
+      return `<row r="${r + 1}">${cells}</row>`;
+    })
+    .join("");
+  return zipStore({
+    "[Content_Types].xml":
+      '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+    "_rels/.rels":
+      '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="xl/workbook.xml"/></Relationships>',
+    "xl/workbook.xml":
+      '<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    "xl/_rels/workbook.xml.rels":
+      '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+    "xl/sharedStrings.xml": `<?xml version="1.0"?><sst>${shared
+      .map((s) => `<si><t>${esc(s)}</t></si>`)
+      .join("")}</sst>`,
+    "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet>${sheet}</worksheet>`,
+  });
+}
+
+test("成绩分析：Excel 导入、进退步与名次对比、AI 单人与全班分析、删除考试", async () => {
+  const x1 = makeXlsx([
+    ["学号", "姓名", "11月2日月考成绩"],
+    ["student_a", "甲同学", "40"],
+    ["student_b", "乙同学", "60"],
+    ["99999999", "走错班", "55"],
+  ]);
+  const [s1, imp] = await data(
+    "/api/teacher/exams/import",
+    "POST",
+    { file: x1.toString("base64"), name: "第一次月考.xlsx" },
+    teacher,
+  );
+  assert.equal(s1, 200);
+  assert.equal(imp.imported[0].name, "11月2日月考成绩");
+  assert.equal(imp.imported[0].count, 2);
+  assert.deepEqual(imp.imported[0].unknown, ["99999999"]);
+  const x2 = makeXlsx([
+    ["学号", "姓名", "11月9日月考成绩"],
+    ["student_a", "甲同学", "70"],
+    ["student_b", "乙同学", "30"],
+  ]);
+  const [s2] = await data(
+    "/api/teacher/exams/import",
+    "POST",
+    { file: x2.toString("base64"), name: "第二次月考.xlsx" },
+    teacher,
+  );
+  assert.equal(s2, 200);
+  const [s3, tb] = await data("/api/teacher/exams", "GET", undefined, teacher);
+  assert.equal(s3, 200);
+  assert.equal(tb.exams.length, 2);
+  const [e1, e2] = tb.exams;
+  const a = tb.rows.find((r) => r.id === "student_a");
+  const b = tb.rows.find((r) => r.id === "student_b");
+  assert.equal(a.cells[e1.id].score, 40);
+  assert.equal(a.cells[e2.id].score, 70);
+  assert.equal(a.cells[e2.id].scoreChange, 30, "进步幅度不对");
+  assert.ok(a.cells[e2.id].rankChange > 0, "名次应进步");
+  assert.equal(a.cells[e1.id].rankChange, null, "首场不该有变化");
+  assert.equal(b.cells[e2.id].scoreChange, -30, "退步幅度不对");
+  assert.ok(b.cells[e2.id].rankChange < 0, "名次应退步");
+  assert.ok(tb.exams[0].avg >= 0 && tb.exams[0].count === 2);
+  // AI 单人分析（mock 非流式返回）：结果含画像数据并可复用缓存。
+  const [s4, an] = await data(
+    "/api/teacher/exams/analyze",
+    "POST",
+    { userId: "student_a" },
+    teacher,
+  );
+  assert.equal(s4, 200);
+  assert.match(an.analysis, /总体判断/);
+  assert.equal(an.stats.exams.length, 2);
+  assert.ok(
+    an.stats.arena !== undefined && an.stats.activity !== undefined,
+    "画像应包含平台与活跃数据",
+  );
+  assert.ok(an.stats.exams[1].classAvg >= 0);
+  // 学生与教师都不能调成绩 AI（角色保护）。
+  const sA = (await data("/api/teacher/exams/analyze", "POST", { userId: "student_a" }, cookieA))[0];
+  assert.equal(sA, 403);
+  // 全班分析 + 缓存回读。
+  const [s5, clsAi] = await data(
+    "/api/teacher/exams/analyze-class",
+    "POST",
+    {},
+    teacher,
+  );
+  assert.equal(s5, 200);
+  assert.match(clsAi.analysis, /总体判断/);
+  const [, tb2] = await data("/api/teacher/exams", "GET", undefined, teacher);
+  assert.match(tb2.studentAi["student_a"].analysis, /进步点/);
+  assert.match(tb2.classAi.analysis, /总体判断/);
+  assert.ok(tb2.studentAi["student_a"].stats.arena !== undefined);
+  // 不存在的学号 → 404。
+  const [s6, miss] = await data(
+    "/api/teacher/exams/analyze",
+    "POST",
+    { userId: "不存在" },
+    teacher,
+  );
+  assert.equal(s6, 404, `应 404，实际 ${s6}: ${JSON.stringify(miss)}`);
+  // 删除第二场考试后表恢复一列。
+  const [s7] = await data(
+    "/api/teacher/exams/remove",
+    "POST",
+    { id: e2.id },
+    teacher,
+  );
+  assert.equal(s7, 200);
+  const [, tb3] = await data("/api/teacher/exams", "GET", undefined, teacher);
+  assert.equal(tb3.exams.length, 1);
 });

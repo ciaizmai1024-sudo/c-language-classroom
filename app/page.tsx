@@ -32,6 +32,122 @@ import {
   TableCell,
   TableBody,
 } from "@/components/ui/table";
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  BarChart,
+  Bar,
+} from "recharts";
+// 成绩分析页需要的类型与工具。
+type ExamCellData = {
+  score: number;
+  rank: number;
+  of: number;
+  scoreChange: number | null;
+  rankChange: number | null;
+};
+type ExamStats = {
+  id?: string;
+  name?: string;
+  exams?: {
+    name: string;
+    score: number;
+    rank: number;
+    of: number;
+    scoreChange: number | null;
+    rankChange: number | null;
+    classAvg: number;
+  }[];
+  practice?: {
+    total: number;
+    correct: number;
+    wrongTopics: { topic: string; c: number }[];
+  };
+  submissions?: { total: number; arenaOrPromotion: number };
+  runs?: { total: number; ok: number };
+  mistakes?: { total: number; open: number };
+  chatMessages?: number;
+  arena?: {
+    games: number;
+    wins: number;
+    losses: number;
+    stars: number;
+    tier: number;
+    promotions: { tries: number; correct: number };
+  };
+  activity?: {
+    activeDays30: number;
+    activeDays14: number;
+    lastActive: string | null;
+  };
+};
+type ExamTableData = {
+  class: string;
+  exams: {
+    id: number;
+    name: string;
+    created: number;
+    count: number;
+    avg: number;
+    max: number;
+    min: number;
+  }[];
+  rows: {
+    id: string;
+    name: string;
+    cells: Record<string, ExamCellData | null>;
+    stars: number;
+    wins: number;
+    practiceOk: number;
+    practiceAll: number;
+    activeDays: number;
+    lastActive: string | null;
+  }[];
+  classAi: { analysis: string; created: number } | null;
+  studentAi: Record<
+    string,
+    { analysis: string; created: number; stats: ExamStats | null }
+  >;
+};
+async function fileToB64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function examCellView(c: ExamCellData | null) {
+  if (!c) return <span className="muted">缺考</span>;
+  const sc = c.scoreChange;
+  const rc = c.rankChange;
+  return (
+    <div className="exam-cell">
+      <b>{c.score}</b>
+      {sc !== null && (
+        <span
+          className={sc > 0 ? "exam-up" : sc < 0 ? "exam-down" : "muted"}
+        >
+          {sc > 0 ? `分 ▲+${sc}` : sc < 0 ? `分 ▼${sc}` : "分 ±0"}
+        </span>
+      )}
+      <span className="muted">
+        名次 {c.rank}/{c.of}
+      </span>
+      {rc !== null && (
+        <span
+          className={rc > 0 ? "exam-up" : rc < 0 ? "exam-down" : "muted"}
+        >
+          {rc > 0 ? `名 ▲+${rc}` : rc < 0 ? `名 ▼${rc}` : "名 ±0"}
+        </span>
+      )}
+    </div>
+  );
+}
 const topics = [
   "数据表示与处理",
   "运算与表达式",
@@ -502,6 +618,10 @@ export default function Home() {
     ),
     [quizAnswers, setQuizAnswers] = useState<string[]>([]),
     [arenaBusy, setArenaBusy] = useState(false);
+  const [examsData, setExamsData] = useState<ExamTableData | null>(null),
+    [examSel, setExamSel] = useState(""),
+    [examBusy, setExamBusy] = useState(false);
+  const examFile = useRef<HTMLInputElement>(null);
   const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null),
     [clock, setClock] = useState(() => Date.now()),
     [matchFetchedAt, setMatchFetchedAt] = useState(0);
@@ -665,6 +785,82 @@ export default function Home() {
       void loadArena().catch(() => {});
     } finally {
       setArenaBusy(false);
+    }
+  }
+  // 成绩分析：导入 Excel、历次对比表、单人/全班 AI 画像。
+  async function loadExams() {
+    setExamsData(await api<ExamTableData>("/teacher/exams"));
+  }
+  async function onExamFile(file: File | undefined) {
+    if (!file) return;
+    setExamBusy(true);
+    try {
+      const b64 = await fileToB64(file);
+      const r = await api<{ imported: { name: string; count: number; unknown: string[] }[]; table: ExamTableData }>(
+        "/teacher/exams/import",
+        "POST",
+        { file: b64, name: file.name },
+      );
+      setExamsData(r.table);
+      setNotice(
+        `已导入：${r.imported
+          .map(
+            (i) =>
+              `${i.name}（${i.count} 人${i.unknown.length ? `，${i.unknown.length} 个学号不存在已跳过` : ""}）`,
+          )
+          .join("；")}`,
+      );
+    } finally {
+      setExamBusy(false);
+    }
+  }
+  async function runAnalyze(id: string) {
+    setExamBusy(true);
+    try {
+      const r = await api<{ analysis: string; created: number; stats: ExamStats }>(
+        "/teacher/exams/analyze",
+        "POST",
+        { userId: id },
+      );
+      setExamsData((prev) =>
+        prev
+          ? {
+              ...prev,
+              studentAi: {
+                ...prev.studentAi,
+                [id]: { analysis: r.analysis, created: r.created, stats: r.stats },
+              },
+            }
+          : prev,
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setExamBusy(false);
+    }
+  }
+  function pickStudent(id: string) {
+    setExamSel(id);
+    if (!examsData?.studentAi[id]) void act(() => runAnalyze(id));
+  }
+  async function runClassAnalyze() {
+    setExamBusy(true);
+    setExamSel("__class__");
+    try {
+      const r = await api<{ analysis: string; created: number }>(
+        "/teacher/exams/analyze-class",
+        "POST",
+        {},
+      );
+      setExamsData((prev) =>
+        prev
+          ? { ...prev, classAi: { analysis: r.analysis, created: r.created } }
+          : prev,
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setExamBusy(false);
     }
   }
   // 晋级赛：满 10 星可打，当前段位知识点题库随机 3 题，代码全通过算答对，对 2 题升段。
@@ -1212,6 +1408,7 @@ export default function Home() {
                 });
               if (v === "rank") void act(() => loadRank());
               if (v === "arena") void act(loadArena);
+              if (v === "exams") void act(loadExams);
             }
           }}
         >
@@ -1245,6 +1442,11 @@ export default function Home() {
             {user.role === "teacher" && (
               <TabsTrigger value="teacher" disabled={sending}>
                 教师概览
+              </TabsTrigger>
+            )}
+            {user.role === "teacher" && (
+              <TabsTrigger value="exams" disabled={sending}>
+                成绩分析
               </TabsTrigger>
             )}
             {user.role === "teacher" && (
@@ -2641,6 +2843,313 @@ export default function Home() {
               )}
             </section>
           </TabsContent>
+          {user.role === "teacher" && (
+            <TabsContent value="exams">
+              <section className="content-panel">
+                <h2>成绩分析</h2>
+                <div className="exam-toolbar">
+                  <input
+                    ref={examFile}
+                    type="file"
+                    accept=".xlsx"
+                    hidden
+                    aria-label="选择成绩 Excel"
+                    onChange={(e) => {
+                      void act(() => onExamFile(e.target.files?.[0]));
+                      e.target.value = "";
+                    }}
+                  />
+                  <Button
+                    onClick={() => examFile.current?.click()}
+                    disabled={examBusy}
+                  >
+                    导入成绩 Excel
+                  </Button>
+                  <Button
+                    onClick={() => void act(runClassAnalyze)}
+                    disabled={examBusy || !examsData?.exams.length}
+                  >
+                    全班 AI 分析
+                  </Button>
+                  {examBusy && <span className="muted">处理中…</span>}
+                </div>
+                <p className="muted">
+                  Excel 格式：表头行需含“学号”“姓名”，成绩列的列名就是考试名（例：“11月2日月考成绩”）；
+                  一列一场考试，可多列一起导入。同名考试重复导入会覆盖更新；学号对不上的行会跳过并提醒。
+                  成绩变化绿色为进步、红色为退步。
+                </p>
+                {examsData && !examsData.exams.length && (
+                  <p>还没有成绩记录，点上方“导入成绩 Excel”选择表格。</p>
+                )}
+                {examsData && examsData.exams.length > 0 && (
+                  <>
+                    <div className="exam-chart">
+                      <h3>全班历次考试均分</h3>
+                      <ResponsiveContainer width="100%" height={220}>
+                        <LineChart
+                          data={examsData.exams.map((e) => ({
+                            name: e.name,
+                            平均分: e.avg,
+                            最高分: e.max,
+                            最低分: e.min,
+                          }))}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" />
+                          <XAxis dataKey="name" />
+                          <YAxis />
+                          <Tooltip />
+                          <Line
+                            type="monotone"
+                            dataKey="平均分"
+                            stroke="#2563eb"
+                            strokeWidth={2}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="最高分"
+                            stroke="#16a34a"
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="最低分"
+                            stroke="#dc2626"
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                    {examSel === "__class__" && examsData.classAi && (
+                      <div className="arena-judge">
+                        <h3>全班 AI 分析</h3>
+                        <MessageText text={examsData.classAi.analysis} />
+                        <p className="muted">
+                          分析时间：{" "}
+                          {new Date(examsData.classAi.created).toLocaleString(
+                            "zh-CN",
+                          )}
+                          （点“全班 AI 分析”可重新生成）
+                        </p>
+                      </div>
+                    )}
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>学号</TableHead>
+                          <TableHead>姓名</TableHead>
+                          {examsData.exams.map((e) => (
+                            <TableHead key={e.id}>
+                              {e.name}{" "}
+                              <button
+                                type="button"
+                                className="exam-del"
+                                title={`删除这场考试（均分 ${e.avg}，${e.count} 人）`}
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `确定删除考试“${e.name}”及其全部成绩吗？`,
+                                    )
+                                  )
+                                    void act(async () => {
+                                      await api(
+                                        "/teacher/exams/remove",
+                                        "POST",
+                                        { id: e.id },
+                                      );
+                                      await loadExams();
+                                    });
+                                }}
+                              >
+                                ×
+                              </button>
+                            </TableHead>
+                          ))}
+                          <TableHead>星数/胜场</TableHead>
+                          <TableHead>近 30 天活跃</TableHead>
+                          <TableHead>AI 分析</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {examsData.rows.map((r) => (
+                          <TableRow key={r.id}>
+                            <TableCell>{r.id}</TableCell>
+                            <TableCell>{r.name}</TableCell>
+                            {examsData.exams.map((e) => (
+                              <TableCell key={e.id}>
+                                {examCellView(r.cells[e.id])}
+                              </TableCell>
+                            ))}
+                            <TableCell>
+                              ★ {r.stars} / {r.wins} 胜
+                            </TableCell>
+                            <TableCell>
+                              {r.activeDays} 天
+                              {r.lastActive
+                                ? `（最近 ${r.lastActive}）`
+                                : "（从未）"}
+                            </TableCell>
+                            <TableCell>
+                              <Button
+                                onClick={() => pickStudent(r.id)}
+                                disabled={examBusy}
+                              >
+                                {examsData.studentAi[r.id]
+                                  ? "查看分析"
+                                  : "AI 分析"}
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                    {examSel &&
+                      examSel !== "__class__" &&
+                      (() => {
+                        const row = examsData.rows.find(
+                          (r) => r.id === examSel,
+                        );
+                        const ai = examsData.studentAi[examSel];
+                        const st = ai?.stats ?? null;
+                        if (!row) return null;
+                        return (
+                          <div className="arena-question">
+                            <h3>
+                              AI 学情画像 · {row.name}（{row.id}）{" "}
+                              {examBusy && (
+                                <span className="muted">分析中…</span>
+                              )}
+                            </h3>
+                            {st && (
+                              <div className="exam-charts">
+                                <div>
+                                  <h4>历次考试成绩</h4>
+                                  <ResponsiveContainer
+                                    width="100%"
+                                    height={200}
+                                  >
+                                    <LineChart
+                                      data={(st.exams || []).map((e) => ({
+                                        name: e.name,
+                                        分数: e.score,
+                                        班均: e.classAvg,
+                                      }))}
+                                    >
+                                      <CartesianGrid strokeDasharray="3 3" />
+                                      <XAxis dataKey="name" />
+                                      <YAxis />
+                                      <Tooltip />
+                                      <Line
+                                        type="monotone"
+                                        dataKey="分数"
+                                        stroke="#2563eb"
+                                        strokeWidth={2}
+                                      />
+                                      <Line
+                                        type="monotone"
+                                        dataKey="班均"
+                                        stroke="#9ca3af"
+                                        strokeDasharray="4 4"
+                                      />
+                                    </LineChart>
+                                  </ResponsiveContainer>
+                                </div>
+                                <div>
+                                  <h4>平台学习数据</h4>
+                                  <ResponsiveContainer
+                                    width="100%"
+                                    height={200}
+                                  >
+                                    <BarChart
+                                      data={[
+                                        {
+                                          项目: "练习做对",
+                                          数量: st.practice?.correct ?? 0,
+                                        },
+                                        {
+                                          项目: "练习总数",
+                                          数量: st.practice?.total ?? 0,
+                                        },
+                                        {
+                                          项目: "提交代码",
+                                          数量: st.submissions?.total ?? 0,
+                                        },
+                                        {
+                                          项目: "排位场次",
+                                          数量: st.arena?.games ?? 0,
+                                        },
+                                        {
+                                          项目: "排位胜场",
+                                          数量: st.arena?.wins ?? 0,
+                                        },
+                                        {
+                                          项目: "提问数",
+                                          数量: st.chatMessages ?? 0,
+                                        },
+                                        {
+                                          项目: "未解决错题",
+                                          数量: st.mistakes?.open ?? 0,
+                                        },
+                                        {
+                                          项目: "活跃天数",
+                                          数量: st.activity?.activeDays30 ?? 0,
+                                        },
+                                      ]}
+                                    >
+                                      <CartesianGrid strokeDasharray="3 3" />
+                                      <XAxis dataKey="项目" />
+                                      <YAxis allowDecimals={false} />
+                                      <Tooltip />
+                                      <Bar dataKey="数量" fill="#2563eb" />
+                                    </BarChart>
+                                  </ResponsiveContainer>
+                                </div>
+                              </div>
+                            )}
+                            {st && (st.practice?.wrongTopics?.length ?? 0) > 0 && (
+                              <p>
+                                练习易错知识点：
+                                {st.practice!.wrongTopics.map((t) => (
+                                  <span className="arena-tag" key={t.topic}>
+                                    {t.topic} ×{t.c}
+                                  </span>
+                                ))}
+                              </p>
+                            )}
+                            {ai ? (
+                              <>
+                                <div className="arena-judge">
+                                  <MessageText text={ai.analysis} />
+                                </div>
+                                <p className="muted">
+                                  上次分析：{" "}
+                                  {new Date(ai.created).toLocaleString("zh-CN")}
+                                </p>
+                              </>
+                            ) : (
+                              <p>模型分析中，稍等几秒…</p>
+                            )}
+                            <div className="exam-toolbar">
+                              <Button
+                                onClick={() =>
+                                  void act(() => runAnalyze(examSel))
+                                }
+                                disabled={examBusy}
+                              >
+                                重新 AI 分析
+                              </Button>
+                              <Button
+                                className="ghost"
+                                onClick={() => setExamSel("")}
+                              >
+                                收起
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                  </>
+                )}
+              </section>
+            </TabsContent>
+          )}
           <TabsContent value="ai">
             <div className="chat-layout">
               <section className="history-panel">
