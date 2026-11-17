@@ -1266,14 +1266,23 @@ td {
 .tier-白银 {
   background: #7f8c99;
 }
+.tier-黄金 {
+  background: #c9a227;
+}
 .tier-铂金 {
   background: #3f8f6f;
 }
 .tier-钻石 {
   background: #3f6fd1;
 }
+.tier-星耀 {
+  background: #8e44ad;
+}
 .tier-王者 {
   background: #b8860b;
+}
+.tier-荣耀 {
+  background: #c0392b;
 }
 .rank-legend {
   display: flex;

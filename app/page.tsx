@@ -351,10 +351,24 @@ type PromotionView = {
     }[];
   };
 };
+const TIERS_LABEL = [
+  "青铜",
+  "白银",
+  "黄金",
+  "铂金",
+  "钻石",
+  "星耀",
+  "王者",
+  "荣耀",
+];
 type PromotionInfo = {
   need: number;
   stars: number;
   top: boolean;
+  tierName?: string;
+  nextTier?: string;
+  promoQuestions?: number;
+  promoTarget?: number;
   canStart: boolean;
   promotion: PromotionView | null;
   last: PromotionView | null;
@@ -2158,20 +2172,29 @@ export default function Home() {
                 <span className="tier-badge tier-青铜">青铜</span>知识点
                 1–4（数据表示、运算与表达式、赋值、输入输出） ·
                 <span className="tier-badge tier-白银">白银</span>知识点
-                5–9（顺序与选择结构、if、switch） ·
+                5–6（顺序结构、选择结构与条件判断） ·
+                <span className="tier-badge tier-黄金">黄金</span>知识点
+                7–9（if、选择嵌套、switch） ·
                 <span className="tier-badge tier-铂金">铂金</span>知识点
-                10–13（循环结构） ·
+                10–13（while/for 循环、break/continue） ·
                 <span className="tier-badge tier-钻石">钻石</span>知识点
                 14–16（数组） ·
+                <span className="tier-badge tier-星耀">星耀</span>知识点
+                17–19（函数定义、调用、递归） ·
                 <span className="tier-badge tier-王者">王者</span>知识点
-                17–22（函数、作用域、文件）
+                20–21（作用域、文件打开关闭） ·
+                <span className="tier-badge tier-荣耀">荣耀</span>知识点
+                22（文件读写，综合应用）
               </div>
               <p className="muted">
                 段位按考纲知识点划分：所有学生都从青铜开始，初始星位按站内学习折算（练习判对、提交代码、对话、错题、在线运行），排位赛每胜一场再
                 +1 星、失败不扣星，星数不设上限；青铜（低星段位）的排位赛不写代码，而是
                 3 道选择题或 2 道填空题的答题局；升段只能打晋级赛——当前段位满 10
-                星即可参加，从该段位知识点题库随机抽 3
-                题（晋级赛只用本段位的题，不会拿低段位的简单题凑数；本段位题库不足 3 题时先由老师扩题），代码通过全部测试用例算答对，答对 2 题升一段并把星数重置为 1
+                星即可参加，从该段位知识点题库随机抽题——题量逐级提升：青铜升白银 3
+                题、白银升黄金 4 题、黄金升铂金 5
+                题，以此类推最多 9
+                题；答对约三分之二算晋级（青铜对 2、白银对 3、铂金对 4、王者对
+                6），超出允许错题数当场判失败；晋级赛只用本段位的题，不会拿低段位的简单题凑数，本段位题库不够时先由老师扩题。代码通过全部测试用例算答对，晋级成功星数重置为 1
                 星，晋级失败扣 1 星。
               </p>
               {user.role === "teacher" && rank?.classes.length ? (
@@ -2570,11 +2593,13 @@ export default function Home() {
                       {!arena.promotionInfo.top ? (
                         <span className="arena-tag">
                           {arena.rank.tier} →{" "}
-                          {
-                            ["青铜", "白银", "铂金", "钻石", "王者"][
-                              Math.min(4, arena.rank.tierIndex + 1)
-                            ]
-                          }
+                          {arena.promotionInfo.nextTier ||
+                            TIERS_LABEL[
+                              Math.min(
+                                7,
+                                arena.rank.tierIndex + 1,
+                              )
+                            ]}
                         </span>
                       ) : (
                         <span className="arena-tag">已是最高段位</span>
@@ -2675,7 +2700,7 @@ export default function Home() {
                         开始晋级赛
                       </Button>
                     ) : arena.promotionInfo.top ? (
-                      <p className="muted">已达到最高段位（王者）。</p>
+                      <p className="muted">已达到最高段位（荣耀）。</p>
                     ) : (
                       <p className="muted">
                         还差{" "}

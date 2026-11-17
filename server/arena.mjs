@@ -17,25 +17,46 @@ import { all, get, run } from "./db.mjs";
 import { topics, answerAccepted } from "./questions.mjs";
 import { complete, knowledgeState, DEFAULT_COURSE } from "./workbench.mjs";
 
-export const TIERS = ["青铜", "白银", "铂金", "钻石", "王者"];
+export const TIERS = [
+  "青铜",
+  "白银",
+  "黄金",
+  "铂金",
+  "钻石",
+  "星耀",
+  "王者",
+  "荣耀",
+];
 export const TIER_SCOPE = [
   "知识点 1–4：数据表示、运算与表达式、赋值、数据输入输出",
-  "知识点 5–9：顺序结构、选择结构、if、switch",
-  "知识点 10–13：while/for 循环与 break、continue",
+  "知识点 5–6：顺序结构、选择结构与条件判断",
+  "知识点 7–9：if 语句、选择结构嵌套、switch 多分支",
+  "知识点 10–13：while/do-while、for、循环嵌套、break/continue",
   "知识点 14–16：一维、二维与字符数组",
-  "知识点 17–22：函数、作用域与文件",
+  "知识点 17–19：函数定义、函数调用、递归",
+  "知识点 20–21：变量作用域、文件打开与关闭",
+  "知识点 22：文件的读写（综合应用）",
 ];
 // 每档对应的考纲知识点（按教材章节顺序切段），晋级赛就从这些知识点的题库里抽题。
 export const TIER_TOPICS = [
   topics.slice(0, 4),
-  topics.slice(4, 9),
+  topics.slice(4, 6),
+  topics.slice(6, 9),
   topics.slice(9, 13),
   topics.slice(13, 16),
-  topics.slice(16, 22),
+  topics.slice(16, 19),
+  topics.slice(19, 21),
+  topics.slice(21, 22),
 ];
 export const MAX_STARS = 25; // 展示参照：星数本身不再封顶，段位内满 10 星可打晋级赛
 export const PROMOTION_STARS = 10; // 参加晋级赛所需星数
-export const PROMOTION_TARGET = 2; // 三题里需要答对（全部用例通过）的题数
+// 晋级赛题量逐级提升：青铜→白银 3 题，白银→黄金 4 题，黄金→铂金 5 题……以此类推。
+export const PROMO_QUESTIONS = TIERS.map((_, i) => Math.min(9, 3 + i));
+// 需要答对多少算晋级：约 2/3（青铜 3题对2，白银 4题对3，铂金 6题对4，王者 9题对6）。
+export function promoTarget(tier) {
+  const i = Math.min(PROMO_QUESTIONS.length - 1, Math.max(0, tier));
+  return Math.max(2, Math.round((PROMO_QUESTIONS[i] * 2) / 3));
+}
 const CC = process.env.CC || "cc";
 const COMPILE_TIMEOUT_MS = Number(process.env.COMPILE_TIMEOUT_MS || 8000);
 const RUN_TIMEOUT_MS = Number(process.env.RUN_TIMEOUT_MS || 3000);
@@ -780,9 +801,12 @@ const LEVEL_WEIGHTS = [
   //        1星 2星 3星+
   [5, 3, 1], // 青铜
   [3, 4, 2], // 白银
+  [3, 3, 3], // 黄金
   [2, 4, 4], // 铂金
-  [1, 3, 5], // 钻石
+  [2, 3, 5], // 钻石
+  [1, 3, 5], // 星耀
   [1, 2, 5], // 王者
+  [1, 1, 6], // 荣耀
 ];
 function weightedPick(items, tierIdx) {
   const w =
@@ -945,7 +969,7 @@ function myOpenMatch(userId) {
 function opponentName(m, userId) {
   if (m.ai) {
     const me = rankRow({ id: userId });
-    return `AI对手 · ${TIERS[Math.min(4, Math.max(0, me.tier))]}`;
+    return `AI对手 · ${TIERS[Math.min(TIERS.length - 1, Math.max(0, me.tier))]}`;
   }
   const other = m.user_a === userId ? m.user_b : m.user_a;
   return get("SELECT name FROM users WHERE id=?", other)?.name || "对手";
@@ -1273,7 +1297,8 @@ export async function answer(user, data) {
   };
   return view;
 }
-// ---------- 晋级赛：满 10 星可打，当前段位知识点题库抽 3 题，对 2 题升段 ----------
+// ---------- 晋级赛：满 10 星可打，本段位知识点题库抽题（青铜 3 题起逐级 +1），
+// 答对约 2/3 升段，超出允许错数直接判失败 ----------
 function openPromotion(userId) {
   return get(
     "SELECT * FROM promotions WHERE user_id=? AND status='play' ORDER BY id DESC LIMIT 1",
@@ -1284,9 +1309,10 @@ function promoQuestions(tier) {
   const pool = (t) => BANK.filter((q) => TIER_TOPICS[t].includes(q.topic));
   let picked = pool(tier).slice();
   // 只用本段位知识点的题，不再拿更低段位的入门题凑数——之前就是靠“晋级赛全是基础题”
-  // 把一个只做过入门题的同学一路顶上王者的。题不够 3 道就等老师扩题库/教学进度到位。
+  // 把一个只做过入门题的同学一路顶上王者的。题不够就等老师扩题库/教学进度到位。
+  const want = PROMO_QUESTIONS[Math.min(PROMO_QUESTIONS.length - 1, tier)];
   const picked3 = [];
-  for (let i = 0; i < 3 && picked.length; i++) {
+  for (let i = 0; i < want && picked.length; i++) {
     const q = weightedPick(picked, tier);
     picked3.push(q);
     picked = picked.filter((x) => x !== q);
@@ -1305,7 +1331,8 @@ function promotionView(p) {
   const qs = JSON.parse(p.questions);
   const idx = p.correct + p.wrong;
   const q = p.status === "play" && idx < qs.length ? qs[idx] : null;
-  const won = p.status === "over" && p.correct >= PROMOTION_TARGET;
+  const target = promoTarget(p.tier);
+  const won = p.status === "over" && p.correct >= target;
   return {
     id: p.id,
     tier: p.tier,
@@ -1313,7 +1340,7 @@ function promotionView(p) {
     status: p.status,
     correct: p.correct,
     wrong: p.wrong,
-    need: PROMOTION_TARGET,
+    need: target,
     total: qs.length,
     index: idx,
     question: q
@@ -1345,6 +1372,11 @@ export function promotionInfo(user) {
     need: PROMOTION_STARS,
     stars: r.stars,
     top: r.tier >= TIERS.length - 1,
+    tierName: TIERS[Math.min(TIERS.length - 1, r.tier)],
+    nextTier:
+      r.tier < TIERS.length - 1 ? TIERS[Math.min(TIERS.length - 1, r.tier + 1)] : "",
+    promoQuestions: PROMO_QUESTIONS[Math.min(PROMO_QUESTIONS.length - 1, r.tier)],
+    promoTarget: promoTarget(r.tier),
     canStart:
       !open &&
       r.tier < TIERS.length - 1 &&
@@ -1367,8 +1399,12 @@ export async function promotionStart(user) {
   if (myOpenMatch(user.id))
     throw bad(409, "排位对局进行中，请先完成当前对局再打晋级赛。");
   const qs = promoQuestions(r.tier);
-  if (qs.length < 3)
-    throw bad(400, "当前段位题库不足 3 题，请等老师扩充题库。");
+  const want = PROMO_QUESTIONS[Math.min(PROMO_QUESTIONS.length - 1, r.tier)];
+  if (qs.length < want)
+    throw bad(
+      400,
+      `本段位（${TIERS[r.tier]}）的知识点题库不足：只有 ${qs.length} 题，凑不满 ${want} 题的晋级赛，请等老师扩充题库。`,
+    );
   run(
     "INSERT INTO promotions(user_id,tier,status,correct,wrong,questions,created) VALUES(?,?,?,?,?,?,?)",
     user.id,
@@ -1400,21 +1436,23 @@ export async function promotionAnswer(user, data) {
   const pass = judged.passed === judged.total;
   const correct = p.correct + (pass ? 1 : 0);
   const wrong = p.wrong + (pass ? 0 : 1);
+  const target = promoTarget(p.tier);
+  const maxWrong = qs.length - target;
   let status = "play",
     result = "";
-  if (correct >= PROMOTION_TARGET) {
+  if (correct >= target) {
     status = "over";
     const nt = Math.min(TIERS.length - 1, p.tier + 1);
-    result = `晋级成功：三题里通过了 ${correct} 题，段位升为${TIERS[nt]}，星数重置为 1 星。`;
+    result = `晋级成功：${qs.length} 题里答对了 ${correct} 题（要求对 ${target} 题），段位升为${TIERS[nt]}，星数重置为 1 星。`;
     run(
       "UPDATE arena_ranks SET tier=?, stars=1, updated=? WHERE user_id=?",
       nt,
       Date.now(),
       user.id,
     );
-  } else if (wrong >= PROMOTION_TARGET) {
+  } else if (wrong > maxWrong) {
     status = "over";
-    result = `晋级失败（对 ${correct} 题、错 ${wrong} 题），扣 1 星；回去打排位攒够 ${PROMOTION_STARS} 星再来。`;
+    result = `晋级失败（${qs.length} 题里对 ${correct} 题、错 ${wrong} 题，最多允许错 ${maxWrong} 题），扣 1 星；回去打排位攒够 ${PROMOTION_STARS} 星再来。`;
     run(
       "UPDATE arena_ranks SET stars=MAX(0,stars-1), penalty=penalty+1, updated=? WHERE user_id=?",
       Date.now(),
