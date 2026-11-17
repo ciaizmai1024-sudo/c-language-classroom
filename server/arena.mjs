@@ -896,20 +896,25 @@ export async function aiQuestionForTier(ctx, tier, avoidTitles = []) {
         role: "user",
         content: `出一道 C 语言编程题，知识范围：${TIER_SCOPE[t]}。
 语法限制：${TIER_GATE[t]}。
-要求：贴近职校学生场景（成绩、宿舍、机房、超市等）；除文件题外输入从键盘读入（scanf，多个数用空格分隔），输出用 printf。
+要求：贴近职校学生场景（成绩、宿舍、机房、超市等）；除文件题外输入从键盘读入（scanf，多个数用空格分隔），输出用 printf。题面和描述里不要出现英文双引号（需要引号时用中文引号）；answer 里的 C 代码双引号必须转义为 \\"，否则 JSON 会坏。
 tests 数组给 3 组：in 是键盘输入（多行用 \n），out 是期望输出（逐字符一致）。answer 是能通过全部测试的完整 C 代码。
 不要和这些题重复：${avoid.join("；") || "（无）"}
 JSON 格式：{"title":"题目名","description":"题面(含输入输出格式、scanf 分隔方式)","tests":[{"in":"样例输入","out":"样例输出"}],"answer":"完整C代码(含 #include <stdio.h> 与 main)"}`,
       },
     ],
-    { maxTokens: 1400, temperature: 0.9, timeoutMs: 120000 },
+    { maxTokens: 2400, temperature: 0.9, timeoutMs: 120000 },
   );
-  const start = out.indexOf("{"),
-    end = out.lastIndexOf("}");
-  const q =
-    start >= 0 && end > start
-      ? JSON.parse(out.slice(start, end + 1))
-      : null;
+  let q = null;
+  try {
+    const start = out.indexOf("{"),
+      end = out.lastIndexOf("}");
+    if (start >= 0 && end > start)
+      q = JSON.parse(out.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (typeof q?.answer === "string")
+    q.answer = q.answer.replace(/```[a-zA-Z]*\n?/g, "").trim();
   const tests = Array.isArray(q?.tests)
     ? q.tests
         .filter(

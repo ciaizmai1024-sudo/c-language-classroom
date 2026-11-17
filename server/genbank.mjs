@@ -105,7 +105,12 @@ for (let tier = 0; tier < TIERS.length; tier++) {
       if (!q) continue;
       const k = norm(q.title);
       if (!k || haveSet.has(k)) continue;
-      save("", q);
+      try {
+        save("", q);
+      } catch (e) {
+        console.log(`  ✗ 入库失败（跳过）：${String(e.message).slice(0, 100)}`);
+        continue;
+      }
       have.push(q.title);
       haveSet.add(k);
       missing--;

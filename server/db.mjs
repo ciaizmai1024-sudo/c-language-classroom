@@ -75,6 +75,38 @@ if (
     "ALTER TABLE arena_questions ADD COLUMN items TEXT NOT NULL DEFAULT '[]'",
   );
 }
+// 迁移：source 允许“AI生题”（段位题库入库的 AI 生成题），重建表放开 CHECK。
+{
+  const sql = db
+    .prepare("SELECT sql FROM sqlite_master WHERE name='arena_questions'")
+    .get()?.sql || "";
+  if (sql.includes("CHECK") && !sql.includes("AI生题")) {
+    db.exec("PRAGMA foreign_keys=off");
+    db.exec(`CREATE TABLE arena_questions_new (id INTEGER PRIMARY KEY, class TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL, level INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, stdin_example TEXT NOT NULL DEFAULT '', expected TEXT NOT NULL DEFAULT '', tests TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', source TEXT NOT NULL CHECK(source IN ('ai','bank','AI生题')), created INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'code', items TEXT NOT NULL DEFAULT '[]')`);
+    db.exec(
+      `INSERT INTO arena_questions_new SELECT ${[
+        "id",
+        "class",
+        "course",
+        "topic",
+        "level",
+        "title",
+        "description",
+        "stdin_example",
+        "expected",
+        "tests",
+        "answer",
+        "source",
+        "created",
+        "kind",
+        "items",
+      ].join(", ")} FROM arena_questions`,
+    );
+    db.exec("DROP TABLE arena_questions");
+    db.exec("ALTER TABLE arena_questions_new RENAME TO arena_questions");
+    db.exec("PRAGMA foreign_keys=on");
+  }
+}
 // 迁移：知识点体系换为考纲 22 个知识点（按教材章节顺序）。
 // 旧的六分大类名称在历史记录里改写到最接近的新知识点，保证学习统计不断档。
 for (const [from, to] of [
