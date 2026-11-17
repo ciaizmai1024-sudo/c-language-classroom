@@ -92,7 +92,7 @@ function recentlyUsed(userId) {
 export async function complete(
   ctx,
   messages,
-  { maxTokens = 800, temperature = 0.4, timeoutMs = 0 },
+  { maxTokens = 800, temperature = 0.4, timeoutMs = 0, noThinking = false },
 ) {
   const config = ctx.modelConfig();
   if (!config.model)
@@ -106,6 +106,7 @@ export async function complete(
       stream: false,
       max_tokens: maxTokens,
       temperature,
+      ...(noThinking ? { reasoning_effort: "none" } : {}),
     }),
     signal: AbortSignal.timeout(
       timeoutMs || Number(process.env.WORKBENCH_TIMEOUT_MS || 45000),

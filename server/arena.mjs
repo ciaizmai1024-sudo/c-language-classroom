@@ -898,11 +898,11 @@ export async function aiQuestionForTier(ctx, tier, avoidTitles = []) {
 语法限制：${TIER_GATE[t]}。
 要求：贴近职校学生场景（成绩、宿舍、机房、超市等）；除文件题外输入从键盘读入（scanf，多个数用空格分隔），输出用 printf。题面和描述里不要出现英文双引号（需要引号时用中文引号）；answer 里的 C 代码双引号必须转义为 \\"，否则 JSON 会坏。
 tests 数组给 3 组：in 是键盘输入（多行用 \n），out 是期望输出（逐字符一致）。answer 是能通过全部测试的完整 C 代码。
-不要和这些题重复：${avoid.join("；") || "（无）"}
+不要和这些题重复：${avoid.join("；") || "（无）"}，新题的场景、问法和数值数据必须与它们都明显不同。
 JSON 格式：{"title":"题目名","description":"题面(含输入输出格式、scanf 分隔方式)","tests":[{"in":"样例输入","out":"样例输出"}],"answer":"完整C代码(含 #include <stdio.h> 与 main)"}`,
       },
     ],
-    { maxTokens: 2400, temperature: 0.9, timeoutMs: 120000 },
+    { maxTokens: 2400, temperature: 0.9, timeoutMs: 180000, noThinking: true },
   );
   let q = null;
   try {

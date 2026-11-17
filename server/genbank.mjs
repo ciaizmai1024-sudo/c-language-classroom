@@ -41,14 +41,37 @@ const norm = (t) =>
   String(t || "")
     .toLowerCase()
     .replace(/[\s，。！？、:：;；()（）\[\]{}"'“”‘’]/g, "")
-    .slice(0, 40);
+    .slice(0, 60);
+const bigrams = (s) => {
+  const g = new Set();
+  for (let i = 0; i + 1 < s.length; i++) g.add(s.slice(i, i + 2));
+  return g;
+};
+const jac = (a, b) => {
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  return a.size + b.size ? inter / (a.size + b.size - inter) : 0;
+};
+
+// 启动清理：同段位内标题近似重复（如“宿舍水电费分摊/宿舍电费分摊”）只留最早一条。
+{
+  const rows = all(
+    "SELECT id,title FROM arena_questions WHERE (class='' OR class IS NULL) AND source='AI生题' ORDER BY id",
+  );
+  const kept = [];
+  let removed = 0;
+  for (const r of rows) {
+    const g = bigrams(norm(r.title));
+    if (kept.some((k) => jac(k, g) > 0.6)) {
+      run("DELETE FROM arena_questions WHERE id=?", r.id);
+      removed++;
+    } else kept.push(g);
+  }
+  if (removed) console.log(`清理近似重复题：删除 ${removed} 条`);
+}
 
 function existingTitles(topics) {
-  const rows = all(
-    "SELECT title FROM arena_questions WHERE (class='' OR class IS NULL)",
-  );
-  const bank = [];
-  return rows
+  return all("SELECT title, topic FROM arena_questions WHERE (class='' OR class IS NULL)")
     .filter((r) => topics.includes(r.topic))
     .map((r) => r.title);
 }
@@ -91,6 +114,7 @@ let grand = 0;
 for (let tier = 0; tier < TIERS.length; tier++) {
   const topics = TIER_TOPICS[tier];
   let have = existingTitles(topics);
+  const haveBigrams = have.map((t) => bigrams(norm(t)));
   const haveSet = new Set(have.map(norm));
   let missing = TARGET - have.length;
   console.log(`\n== ${TIERS[tier]}（${topics[0]}…${topics[topics.length - 1]}）已有 ${have.length}/${TARGET}`);
@@ -104,7 +128,9 @@ for (let tier = 0; tier < TIERS.length; tier++) {
     for (const q of gen) {
       if (!q) continue;
       const k = norm(q.title);
-      if (!k || haveSet.has(k)) continue;
+      const g = bigrams(k);
+      if (!k || haveSet.has(k) || haveBigrams.some((hb) => jac(hb, g) > 0.6))
+        continue;
       try {
         save("", q);
       } catch (e) {
@@ -112,6 +138,7 @@ for (let tier = 0; tier < TIERS.length; tier++) {
         continue;
       }
       have.push(q.title);
+      haveBigrams.push(g);
       haveSet.add(k);
       missing--;
       grand++;
