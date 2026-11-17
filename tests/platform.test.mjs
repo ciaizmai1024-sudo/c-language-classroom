@@ -822,6 +822,18 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
   assert.equal(ps.promotion.total, 3);
   const qs = readQuestions("student_a");
   assert.equal(qs.length, 3);
+  // 晋级赛题目必须全部来自本段位（青铜）知识点：1–4 号。
+  const BRONZE_TOPICS = [
+    "数据表示与处理",
+    "运算与表达式",
+    "赋值语句与赋值表达式",
+    "数据输入输出",
+  ];
+  for (const q of qs)
+    assert.ok(
+      BRONZE_TOPICS.includes(q.topic),
+      `晋级赛出现了非本段位题：${q.topic}`,
+    );
   const [, r1] = await data(
     "/api/arena/promotion/answer",
     "POST",
@@ -852,26 +864,24 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
   // 晋级赛代码也进“提交代码”存档。
   const [, subs] = await data("/api/submissions", "GET", undefined, teacher);
   assert.ok(subs.some((s) => s.title.startsWith("晋级赛 · ")));
-  // 白银满 10 星 → 错两题：晋级失败扣 1 星。
+  // 晋级赛只用本段位知识点的题：白银（知识点 5–9）目前只有 if 语句题，
+  // 不得拿青铜入门题凑数——应直接提示题库不足，星数不动。
   seed("student_a", 10, 1);
-  const [, ps2] = await data("/api/arena/promotion/start", "POST", {}, cookieA);
-  assert.equal(ps2.promotion.tierName, "白银");
-  await data(
-    "/api/arena/promotion/answer",
+  const [psStatus2, ps2] = await data(
+    "/api/arena/promotion/start",
     "POST",
-    { promotionId: ps2.promotion.id, code: dumb },
+    {},
     cookieA,
   );
-  const [, r5] = await data(
-    "/api/arena/promotion/answer",
-    "POST",
-    { promotionId: ps2.promotion.id, code: dumb },
+  assert.equal(psStatus2, 400);
+  assert.match(ps2.error, /题库不足/);
+  const [, stAfterNoStart] = await data(
+    "/api/arena/status",
+    "GET",
+    undefined,
     cookieA,
   );
-  assert.equal(r5.promotion.status, "over");
-  assert.equal(r5.promotion.promoted, false);
-  assert.equal(r5.rank.stars, 9);
-  assert.equal(r5.rank.tier, "白银");
+  assert.equal(stAfterNoStart.rank.stars, 10, "开局被拒不应扣星");
   // 晋级赛进行中不能开新的排位对局。
   seed("student_b", 10, 0);
   const [, ps3] = await data("/api/arena/promotion/start", "POST", {}, cookieB);
@@ -894,6 +904,27 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
   const [, st4] = await data("/api/arena/status", "GET", undefined, cookieB);
   assert.equal(st4.promotionInfo.canStart, false);
   assert.match(st4.promotionInfo.last.result, /晋级失败/);
+});
+
+test("段位榜排序：先按段位高在前，同段位再按星数", async () => {
+  seedRank("student_a", 18, 0); // 青铜 18 星
+  seedRank("student_b", 2, 1); // 白银 2 星
+  const [, r] = await data("/api/rank", "GET", undefined, teacher);
+  const ia = r.rows.findIndex((x) => x.id === "student_a");
+  const ib = r.rows.findIndex((x) => x.id === "student_b");
+  assert.ok(ib >= 0 && ia >= 0);
+  assert.ok(ib < ia, "白银 2 星应排在青铜 18 星之前");
+  assert.ok(
+    r.rows[ib].tierIndex > r.rows[ia].tierIndex,
+    "段位是首要排序键",
+  );
+  // 同段位内比星数：把 student_b 降到青铜 1 星，student_a（青铜 18）应在前。
+  seedRank("student_b", 1, 0);
+  const [, r2] = await data("/api/rank", "GET", undefined, teacher);
+  assert.ok(
+    r2.rows.findIndex((x) => x.id === "student_a") <
+      r2.rows.findIndex((x) => x.id === "student_b"),
+  );
 });
 
 test("排位赛答题局：青铜低星对局不写代码，3 道选择题或 2 道填空题，全部答对才能赢 AI", async () => {

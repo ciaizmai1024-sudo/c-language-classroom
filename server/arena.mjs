@@ -280,7 +280,9 @@ export function ranking(cls) {
   });
   rows.sort(
     (a, b) =>
-      b.tier - a.tier ||
+      // 注意：上面 spread 后 `tier` 已被 tierInfo 覆盖成段位中文名，
+      // 字符串相减得 NaN——段位必须用 tierIndex 排。
+      b.tierIndex - a.tierIndex ||
       b.stars - a.stars ||
       b.wins - a.wins ||
       a.name.localeCompare(b.name, "zh"),
@@ -1281,10 +1283,8 @@ function openPromotion(userId) {
 function promoQuestions(tier) {
   const pool = (t) => BANK.filter((q) => TIER_TOPICS[t].includes(q.topic));
   let picked = pool(tier).slice();
-  // 当前段位题库不够 3 题时，用更低段位（更基础）的题补齐。
-  for (let t = tier - 1; t >= 0 && picked.length < 3; t--)
-    picked = picked.concat(pool(t));
-  // 同样按段位加权：低段位晋级赛也能见到几道真写得出的入门题。
+  // 只用本段位知识点的题，不再拿更低段位的入门题凑数——之前就是靠“晋级赛全是基础题”
+  // 把一个只做过入门题的同学一路顶上王者的。题不够 3 道就等老师扩题库/教学进度到位。
   const picked3 = [];
   for (let i = 0; i < 3 && picked.length; i++) {
     const q = weightedPick(picked, tier);
