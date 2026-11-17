@@ -322,6 +322,7 @@ type PromoQuestion = {
   description: string;
   stdin_example: string;
   expected: string;
+  source?: string;
 };
 type PromotionView = {
   id: number;
@@ -2190,11 +2191,11 @@ export default function Home() {
                 段位按考纲知识点划分：所有学生都从青铜开始，初始星位按站内学习折算（练习判对、提交代码、对话、错题、在线运行），排位赛每胜一场再
                 +1 星、失败不扣星，星数不设上限；青铜（低星段位）的排位赛不写代码，而是
                 3 道选择题或 2 道填空题的答题局；升段只能打晋级赛——当前段位满 10
-                星即可参加，从该段位知识点题库随机抽题——题量逐级提升：青铜升白银 3
+                星即可参加，晋级题由 AI 按本段位知识范围**现场出新题**（和你以前晋级赛见过的题不重复；AI 不可用时从本段位题库补齐）——题量逐级提升：青铜升白银 3
                 题、白银升黄金 4 题、黄金升铂金 5
                 题，以此类推最多 9
                 题；答对约三分之二算晋级（青铜对 2、白银对 3、铂金对 4、王者对
-                6），超出允许错题数当场判失败；晋级赛只用本段位的题，不会拿低段位的简单题凑数，本段位题库不够时先由老师扩题。代码通过全部测试用例算答对，晋级成功星数重置为 1
+                6），超出允许错题数当场判失败。普通排位对局从段位题库抽题（每段位已备至少 20 道 AI 生题，均经服务端真实编译判题验证）。代码通过全部测试用例算答对，晋级成功星数重置为 1
                 星，晋级失败扣 1 星。
               </p>
               {user.role === "teacher" && rank?.classes.length ? (
@@ -2373,9 +2374,11 @@ export default function Home() {
                             ? "答题局 · 3 道选择题"
                             : arena.match.question.kind === "blank"
                               ? "答题局 · 2 道填空题"
-                              : arena.match.question.source === "ai"
-                                ? "AI 出题"
-                                : "题库"}
+                              : arena.match.question.source === "AI生题"
+                                ? "题库 · AI 生题"
+                                : arena.match.question.source === "ai"
+                                  ? "AI 即时出题"
+                                  : "题库题"}
                         </span>
                         <span className="arena-tag">
                           对手：{arena.match.opponent.name}
@@ -2624,6 +2627,13 @@ export default function Home() {
                               </span>
                               <span className="arena-tag">
                                 难度 {promoView.question.level}
+                              </span>
+                              <span className="arena-tag">
+                                {String(promoView.question.source || "").startsWith(
+                                  "AI",
+                                )
+                                  ? "AI 生题（本场新题）"
+                                  : "题库补齐"}
                               </span>
                             </h3>
                             <MessageText

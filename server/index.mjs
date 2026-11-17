@@ -1662,7 +1662,10 @@ export const server = http.createServer(async (req, res) => {
       if (path === "/api/arena/promotion/start" && req.method === "POST") {
         if (user.role !== "student") throw error(403, "排位赛面向学生账号。");
         limited(`promo:${user.id}`, 6, 60000, "晋级赛请求较多，请稍候再试。");
-        const promotion = await arena.promotionStart(user);
+        const promotion = await arena.promotionStart(user, {
+          modelConfig: activeModelConfig,
+          headers,
+        });
         if (promotion.status === "play" && promotion.index === 0)
           logLine(`晋级赛开始 ${user.id} ${user.name}`);
         return json(res, {

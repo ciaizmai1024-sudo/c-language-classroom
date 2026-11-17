@@ -904,6 +904,37 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
   const [, st4] = await data("/api/arena/status", "GET", undefined, cookieB);
   assert.equal(st4.promotionInfo.canStart, false);
   assert.match(st4.promotionInfo.last.result, /晋级失败/);
+  // 晋级赛“每次出的题目要不一样”：同一用户攒满星后再开，新题与上一场不重复。
+  const firstRound = readQuestions("student_b");
+  seed("student_b", 10, 0);
+  const [ps5Status, ps5] = await data(
+    "/api/arena/promotion/start",
+    "POST",
+    {},
+    cookieB,
+  );
+  assert.equal(ps5Status, 200);
+  const secondRound = readQuestions("student_b");
+  assert.equal(secondRound.length, 3);
+  const firstTitles = new Set(firstRound.map((q) => q.title));
+  for (const q of secondRound)
+    assert.ok(
+      !firstTitles.has(q.title),
+      `晋级赛重复出题：${q.title}`,
+    );
+  // 结束这场，避免影响后续用例。
+  await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps5.promotion.id, code: dumb },
+    cookieB,
+  );
+  await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    { promotionId: ps5.promotion.id, code: dumb },
+    cookieB,
+  );
 });
 
 test("段位榜排序：先按段位高在前，同段位再按星数", async () => {

@@ -135,7 +135,7 @@ function outputAccepted(actual, expected) {
     a.length === b.length && a.every((line, i) => lineAccepted(line, b[i]))
   );
 }
-async function judge(question, code) {
+export async function judge(question, code) {
   const tests = JSON.parse(question.tests);
   const dir = await mkdtemp(pathJoin(tmpdir(), "classroom-arena-"));
   try {
@@ -819,20 +819,6 @@ function weightedPick(items, tierIdx) {
   if (!pool.length) return items[Math.floor(Math.random() * items.length)];
   return pool[Math.floor(Math.random() * pool.length)];
 }
-function bankPicked(learned, tierIdx = 0) {
-  const pool = BANK.filter((t) => learned.includes(t.topic));
-  if (!pool.length) return null;
-  const t = weightedPick(pool, tierIdx);
-  return {
-    topic: t.topic,
-    level: t.level,
-    title: t.title,
-    description: t.description,
-    tests: t.tests,
-    answer: t.answer,
-    source: "bank",
-  };
-}
 function saveQuestion(cls, course, picked) {
   run(
     "INSERT INTO arena_questions(class,course,topic,level,title,description,stdin_example,expected,tests,answer,source,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -851,6 +837,185 @@ function saveQuestion(cls, course, picked) {
   );
   return get("SELECT * FROM arena_questions WHERE id=last_insert_rowid()");
 }
+// ---------- 段位题库（AI 生题入库）与 AI 即时生题 ----------
+
+// 每档语法门槛：比“已学知识点”更细，按段位知识范围收紧。
+const TIER_GATE = [
+  "纯顺序结构：只用变量、算术/关系/逻辑运算符、scanf/printf；禁止 if/switch/循环/数组/自定义函数",
+  "顺序结构＋条件判断：可用条件表达式 ? : 得出判断结果；禁止 if/switch/循环/数组/自定义函数",
+  "选择结构：if/else if/else、switch/break、选择嵌套；禁止 for/while/do/数组/自定义函数",
+  "循环结构：while/do-while/for、break/continue、循环嵌套、累加计数；禁止数组/自定义函数/文件",
+  "数组：一维/二维/字符数组，配合循环使用；禁止自定义函数/文件",
+  "函数：函数定义、参数与返回值、函数调用/嵌套、简单递归；禁止文件操作",
+  "作用域与文件：全局/局部变量同名行为、fopen/fclose（文件由程序自己创建）；禁止命令行参数",
+  "文件读写：fopen/fprintf/fscanf/fgets/fputs/fclose，先写入程序自己创建的相对路径文件再读回输出",
+];
+const LEVEL_BY_TIER = [1, 1, 2, 2, 2, 3, 3, 3];
+
+function normTitle(t) {
+  return String(t || "")
+    .toLowerCase()
+    .replace(/[\s，。！？、：:;；()（）\[\]{}"'“”‘’]/g, "")
+    .slice(0, 40);
+}
+
+// 本用户近 30 天 + 全班近 3 天晋级赛用过的题，用于“每次出的题要不一样”。
+function promoUsedTitles(userId) {
+  const titles = new Set();
+  const sinceUser = Date.now() - 30 * 864e5;
+  const sinceAll = Date.now() - 3 * 864e5;
+  for (const r of all(
+    "SELECT questions FROM promotions WHERE user_id=? AND created>? ORDER BY id DESC LIMIT 30",
+    userId,
+    sinceUser,
+  ))
+    for (const q of JSON.parse(r.questions || "[]")) titles.add(normTitle(q.title));
+  for (const r of all(
+    "SELECT questions FROM promotions WHERE created>? ORDER BY id DESC LIMIT 120",
+    sinceAll,
+  ))
+    for (const q of JSON.parse(r.questions || "[]")) titles.add(normTitle(q.title));
+  titles.delete("");
+  return titles;
+}
+
+// AI 按段位知识范围出一道题，并验证“参考答案能通过全部测试”才返回。
+export async function aiQuestionForTier(ctx, tier, avoidTitles = []) {
+  const t = Math.min(7, Math.max(0, tier));
+  const topics = TIER_TOPICS[t];
+  const avoid = [...avoidTitles].slice(-30);
+  const out = await complete(
+    ctx,
+    [
+      {
+        role: "system",
+        content:
+          "你是 C 语言教师，出编程题（学生要写完整小程序）。只输出一个 JSON 对象，不要代码块、不要解释。",
+      },
+      {
+        role: "user",
+        content: `出一道 C 语言编程题，知识范围：${TIER_SCOPE[t]}。
+语法限制：${TIER_GATE[t]}。
+要求：贴近职校学生场景（成绩、宿舍、机房、超市等）；除文件题外输入从键盘读入（scanf，多个数用空格分隔），输出用 printf。
+tests 数组给 3 组：in 是键盘输入（多行用 \n），out 是期望输出（逐字符一致）。answer 是能通过全部测试的完整 C 代码。
+不要和这些题重复：${avoid.join("；") || "（无）"}
+JSON 格式：{"title":"题目名","description":"题面(含输入输出格式、scanf 分隔方式)","tests":[{"in":"样例输入","out":"样例输出"}],"answer":"完整C代码(含 #include <stdio.h> 与 main)"}`,
+      },
+    ],
+    { maxTokens: 1400, temperature: 0.9, timeoutMs: 120000 },
+  );
+  const start = out.indexOf("{"),
+    end = out.lastIndexOf("}");
+  const q =
+    start >= 0 && end > start
+      ? JSON.parse(out.slice(start, end + 1))
+      : null;
+  const tests = Array.isArray(q?.tests)
+    ? q.tests
+        .filter(
+          (tt) =>
+            typeof tt?.in === "string" &&
+            typeof tt?.out === "string" &&
+            tt.in.length < 500 &&
+            tt.out.length < 800 &&
+            tt.out.trim(),
+        )
+        .slice(0, 3)
+    : [];
+  if (
+    !q?.title ||
+    !q.description ||
+    tests.length < 2 ||
+    typeof q.answer !== "string" ||
+    q.answer.length > 4000
+  )
+    return null;
+  const check = await judge({ tests: JSON.stringify(tests) }, q.answer);
+  if (check.passed !== tests.length) return null;
+  return {
+    topic: topics[Math.floor(Math.random() * topics.length)],
+    level: LEVEL_BY_TIER[t],
+    title: String(q.title).slice(0, 60),
+    description: String(q.description).slice(0, 1200),
+    tests,
+    answer: q.answer,
+    source: "AI生题",
+  };
+}
+
+// 段位题库池：入库的 AI 生题（class=''）+ 内置 BANK，都限本段位知识点。
+function tierBankPool(tier) {
+  const t = Math.min(7, Math.max(0, tier));
+  const topics = TIER_TOPICS[t];
+  const out = [];
+  for (const r of all(
+    "SELECT * FROM arena_questions WHERE (class='' OR class IS NULL) AND (kind='code' OR kind IS NULL OR kind='') ORDER BY id DESC LIMIT 1200",
+  )) {
+    if (!topics.includes(r.topic) || !r.answer) continue;
+    let tests = [];
+    try {
+      tests = JSON.parse(r.tests || "[]");
+    } catch {}
+    if (!Array.isArray(tests) || !tests.length) continue;
+    out.push({
+      topic: r.topic,
+      level: r.level,
+      title: r.title,
+      description: r.description,
+      tests,
+      answer: r.answer,
+      source: r.source || "bank",
+    });
+  }
+  for (const b of BANK) if (topics.includes(b.topic)) out.push({ ...b, source: "bank" });
+  return out;
+}
+
+async function mapLimit(items, limit, fn) {
+  const res = new Array(items.length);
+  let i = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) {
+      const k = i++;
+      try {
+        res[k] = await fn(items[k]);
+      } catch {
+        res[k] = null;
+      }
+    }
+  });
+  await Promise.all(workers);
+  return res;
+}
+
+// 晋级赛出题：优先 AI 即时生成（去重），不够的本段位题库补齐。
+async function promoMakeQuestions(ctx, tier, want, avoid) {
+  const picked = [];
+  const used = new Set(avoid);
+  const hasModel = typeof ctx?.modelConfig === "function" && !!ctx.modelConfig().model;
+  if (hasModel) {
+    const slots = Array.from({ length: Math.min(want * 2, 16) }, (_, i) => i);
+    const gen = await mapLimit(slots, 4, () => aiQuestionForTier(ctx, tier, [...avoid]));
+    for (const q of gen) {
+      if (!q || picked.length >= want) continue;
+      const k = normTitle(q.title);
+      if (!k || used.has(k)) continue;
+      used.add(k);
+      picked.push(q);
+    }
+  }
+  if (picked.length < want) {
+    let pool = tierBankPool(tier).filter((q) => !used.has(normTitle(q.title)));
+    while (picked.length < want && pool.length) {
+      const q = weightedPick(pool, tier);
+      used.add(normTitle(q.title));
+      picked.push(q);
+      pool = pool.filter((x) => x !== q);
+    }
+  }
+  return picked;
+}
+
 function allowedText(learned) {
   const parts = [];
   if (!learned.includes("if语句") && !learned.includes("switch多分支选择结构"))
@@ -1094,10 +1259,16 @@ export async function join(user, ctx) {
       );
     }
   }
-  const bank = bankPicked(learnedTopics(me.class, course), myRank.tier);
-  const q = bank
-    ? saveQuestion(me.class, course, bank)
-    : await makeQuestion(me, me.class, course, ctx, myStars);
+  // 普通排位对局：从段位题库抽题（入库的 AI 生题 + 内置题，限本段位知识点），不再现场问模型。
+  const pool = tierBankPool(myRank.tier);
+  let q;
+  if (pool.length) {
+    const t = weightedPick(pool, myRank.tier);
+    q = saveQuestion(me.class, course, t);
+  } else {
+    // 本段位题库还是空的（新段位未教/未扩题）：退回按已学知识点即时出题。
+    q = await makeQuestion(me, me.class, course, ctx, myStars);
+  }
   run(
     "INSERT INTO arena_matches(class,user_a,user_b,ai,question_id,status,created) VALUES(?,?,?,?,?,?,?)",
     me.class,
@@ -1297,34 +1468,13 @@ export async function answer(user, data) {
   };
   return view;
 }
-// ---------- 晋级赛：满 10 星可打，本段位知识点题库抽题（青铜 3 题起逐级 +1），
-// 答对约 2/3 升段，超出允许错数直接判失败 ----------
+// ---------- 晋级赛：满 10 星可打，AI 按本段位知识范围即时出题（不重复），
+// 题量逐级提升（青铜 3 题→王者 9 题），答对约 2/3 升段，超出允许错数直接判失败 ----------
 function openPromotion(userId) {
   return get(
     "SELECT * FROM promotions WHERE user_id=? AND status='play' ORDER BY id DESC LIMIT 1",
     userId,
   );
-}
-function promoQuestions(tier) {
-  const pool = (t) => BANK.filter((q) => TIER_TOPICS[t].includes(q.topic));
-  let picked = pool(tier).slice();
-  // 只用本段位知识点的题，不再拿更低段位的入门题凑数——之前就是靠“晋级赛全是基础题”
-  // 把一个只做过入门题的同学一路顶上王者的。题不够就等老师扩题库/教学进度到位。
-  const want = PROMO_QUESTIONS[Math.min(PROMO_QUESTIONS.length - 1, tier)];
-  const picked3 = [];
-  for (let i = 0; i < want && picked.length; i++) {
-    const q = weightedPick(picked, tier);
-    picked3.push(q);
-    picked = picked.filter((x) => x !== q);
-  }
-  return picked3.map((t) => ({
-    topic: t.topic,
-    level: t.level,
-    title: t.title,
-    description: t.description,
-    tests: t.tests,
-    answer: t.answer,
-  }));
 }
 function promotionView(p) {
   if (!p) return null;
@@ -1351,6 +1501,7 @@ function promotionView(p) {
           description: q.description,
           stdin_example: q.tests[0].in,
           expected: q.tests[0].out,
+          source: q.source || "",
         }
       : null,
     result: p.status === "over" ? p.result : "",
@@ -1386,7 +1537,7 @@ export function promotionInfo(user) {
     last: promotionView(last),
   };
 }
-export async function promotionStart(user) {
+export async function promotionStart(user, ctx = {}) {
   if (user.role !== "student") throw bad(403, "只有学生账号可以打晋级赛。");
   const open = openPromotion(user.id);
   if (open) return promotionView(open);
@@ -1398,12 +1549,13 @@ export async function promotionStart(user) {
     throw bad(400, `晋级赛需要满 ${PROMOTION_STARS} 星，当前 ${r.stars} 星。`);
   if (myOpenMatch(user.id))
     throw bad(409, "排位对局进行中，请先完成当前对局再打晋级赛。");
-  const qs = promoQuestions(r.tier);
   const want = PROMO_QUESTIONS[Math.min(PROMO_QUESTIONS.length - 1, r.tier)];
+  const avoid = promoUsedTitles(user.id);
+  const qs = await promoMakeQuestions(ctx, r.tier, want, avoid);
   if (qs.length < want)
     throw bad(
       400,
-      `本段位（${TIERS[r.tier]}）的知识点题库不足：只有 ${qs.length} 题，凑不满 ${want} 题的晋级赛，请等老师扩充题库。`,
+      `本次凑不满 ${want} 道晋级题（AI 不可用且本段位题库不足：${qs.length}/${want}），请稍后再试，或让老师扩充本段位题库。`,
     );
   run(
     "INSERT INTO promotions(user_id,tier,status,correct,wrong,questions,created) VALUES(?,?,?,?,?,?,?)",
