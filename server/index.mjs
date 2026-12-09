@@ -26,6 +26,7 @@ import { topics, questions, levelFor, answerAccepted } from "./questions.mjs";
 import * as workbench from "./workbench.mjs";
 import * as arena from "./arena.mjs";
 import * as exam from "./exam.mjs";
+import * as codeworld from "./codeworld.mjs";
 const PORT = Number(process.env.PORT || 3000),
   HOST = process.env.HOST || "0.0.0.0";
 const ENV_BASE = (
@@ -1394,46 +1395,63 @@ export const server = http.createServer(async (req, res) => {
       }
       if (path === "/api/practice" && req.method === "POST") {
         const d = await body(req);
-        const ticket = get(
-          "SELECT * FROM tickets WHERE id=? AND user_id=? AND expires>?",
-          str(d.ticket, 80),
-          user.id,
-          Date.now(),
-        );
-        if (!ticket) throw error(409, "本题已提交或已过期，请获取下一题。");
-        const q = questions.find((q) => q.id === ticket.question_id),
-          answer = str(d.answer, 300);
-        if (q.options.length) {
-          if (!q.options.includes(answer.trim()))
-            throw error(400, "请从选项里选一个答案。");
-        } else if (!answer.trim()) throw error(400, "请先把结果写在输入框里。");
-        const correct = q.options.length
-          ? answer.trim() === q.answer
-          : answerAccepted(q, answer);
-        run("DELETE FROM tickets WHERE id=?", ticket.id);
-        run(
-          "INSERT INTO attempts(user_id,question_id,topic,level,correct,answer,created) VALUES(?,?,?,?,?,?,?)",
-          user.id,
-          q.id,
-          q.topic,
-          q.level,
-          correct ? 1 : 0,
-          answer,
-          Date.now(),
-        );
-        if (!correct)
-          run(
-            "INSERT INTO mistakes(user_id,topic,note,created) VALUES(?,?,?,?)",
+        const ticketId = str(d.ticket, 80);
+        const answer = str(d.answer, 300);
+        // 消费票、写 attempts、记错题、发 CodeWorld 奖励：同一个同步事务。
+        const out = codeworld.tx(() => {
+          const ticket = get(
+            "SELECT * FROM tickets WHERE id=? AND user_id=? AND expires>?",
+            ticketId,
             user.id,
-            q.topic,
-            `${String(q.text)}${q.code ? "\n" + String(q.code) : ""}\n我的答案：${answer}\n参考答案：${String(q.answer)}\n解析：${String(q.explanation)}`,
             Date.now(),
           );
-        return json(res, {
-          correct,
-          answer: q.answer,
-          explanation: q.explanation,
+          if (!ticket) throw error(409, "本题已提交或已过期，请获取下一题。");
+          const q = questions.find((q) => q.id === ticket.question_id);
+          if (q.options.length) {
+            if (!q.options.includes(answer.trim()))
+              throw error(400, "请从选项里选一个答案。");
+          } else if (!answer.trim()) throw error(400, "请先把结果写在输入框里。");
+          const correct = q.options.length
+            ? answer.trim() === q.answer
+            : answerAccepted(q, answer);
+          // 原子消费：changes=0 说明这张票已被别的请求拿走，不会重复发奖。
+          if (!run("DELETE FROM tickets WHERE id=?", ticket.id).changes)
+            throw error(409, "本题已提交或已过期，请获取下一题。");
+          run(
+            "INSERT INTO attempts(user_id,question_id,topic,level,correct,answer,created) VALUES(?,?,?,?,?,?,?)",
+            user.id,
+            q.id,
+            q.topic,
+            q.level,
+            correct ? 1 : 0,
+            answer,
+            Date.now(),
+          );
+          if (!correct)
+            run(
+              "INSERT INTO mistakes(user_id,topic,note,created) VALUES(?,?,?,?)",
+              user.id,
+              q.topic,
+              `${String(q.text)}${q.code ? "\n" + String(q.code) : ""}\n我的答案：${answer}\n参考答案：${String(q.answer)}\n解析：${String(q.explanation)}`,
+              Date.now(),
+            );
+          const reward = codeworld.awardPractice({
+            userId: user.id,
+            ticketId: ticket.id,
+            correct,
+          });
+          return {
+            correct,
+            answer: q.answer,
+            explanation: q.explanation,
+            ...(reward ? { reward } : {}),
+          };
         });
+        if (out.reward)
+          logLine(
+            `CodeWorld 练习奖励 ${user.id} ${user.name} +${out.reward.coins}金币 +${out.reward.xp}经验`,
+          );
+        return json(res, out);
       }
       if (path === "/api/progress" && req.method === "GET")
         return json(
@@ -1690,6 +1708,108 @@ export const server = http.createServer(async (req, res) => {
       if (path === "/api/arena/leave" && req.method === "POST") {
         if (user.role !== "student") throw error(403, "排位赛面向学生账号。");
         return json(res, arena.leave(user));
+      }
+      // ---------------- CodeWorld（/api/codeworld/*）----------------
+      const qstr = (name, max = 80) => (url.searchParams.get(name) ?? "").slice(0, max);
+      // 身份从会话读，班级从库读；学生不传 studentId、奖励、测试输入。
+      // 开关默认关闭：学生只能在自己班级被教师打开后才能进。
+      if (path === "/api/codeworld/config" && req.method === "GET")
+        return json(res, codeworld.configFor(user));
+      if (path === "/api/codeworld/save" && req.method === "GET")
+        return json(res, { save: codeworld.readSave(user) });
+      if (path === "/api/codeworld/save/egg" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-egg:${user.id}`, 6, 600000, "领蛋较多，请稍候。");
+        return json(res, { save: codeworld.startEgg(user, str(d.species, 20)) }, 201);
+      }
+      if (path === "/api/codeworld/save/hatch" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-hatch:${user.id}`, 6, 600000, "操作较多，请稍候。");
+        return json(res, { save: codeworld.hatch(user, d.name) });
+      }
+      if (path === "/api/codeworld/pet/act" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-act:${user.id}`, 60, 60000, "动作较多，慢一点玩。");
+        return json(res, codeworld.petAct(user, str(d.action, 20)));
+      }
+      if (path === "/api/codeworld/pet/evolve" && req.method === "POST") {
+        limited(`cw-evolve:${user.id}`, 10, 60000);
+        return json(res, { save: codeworld.evolve(user) });
+      }
+      if (path === "/api/codeworld/shop/buy" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-buy:${user.id}`, 30, 60000);
+        return json(res, { save: codeworld.buyItem(user, str(d.item, 20), d.qty) });
+      }
+      if (path === "/api/codeworld/house/buy" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-house:${user.id}`, 10, 60000);
+        return json(res, { save: codeworld.buyHouse(user, str(d.house, 20)) });
+      }
+      if (path === "/api/codeworld/tasks" && req.method === "GET")
+        return json(res, { tasks: codeworld.listTasks(user) });
+      if (/^\/api\/codeworld\/tasks\/cw-if-\d{2}$/.test(path) && req.method === "GET")
+        return json(res, { task: codeworld.getTask(user, path.split("/").pop()) });
+      if (path === "/api/codeworld/tasks/submit" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-submit:${user.id}`, 20, 60000, "提交较多，先看看结果再改。");
+        const view = codeworld.submitTask(user, str(d.taskId, 20), String(d.code ?? ""));
+        logLine(
+          `CodeWorld 判题 ${user.id} ${user.name} ${str(d.taskId, 20)} ${view.result.passedCases}/${view.result.totalCases}${view.rewarded ? " 发奖" : ""}`,
+        );
+        return json(res, view);
+      }
+      if (path === "/api/codeworld/teacher/classes" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(res, { classes: codeworld.listClasses() });
+      }
+      if (path === "/api/codeworld/teacher/classes" && req.method === "POST") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        const d = await body(req);
+        return json(
+          res,
+          codeworld.setClassAccess({
+            cls: str(d.class, 80),
+            enabled: d.enabled,
+            classroomMode: d.classroomMode,
+            maxOrder: d.maxOrder,
+            by: user.id,
+          }),
+        );
+      }
+      if (path === "/api/codeworld/teacher/summary" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(res, codeworld.teacherSummary(qstr("class")));
+      }
+      if (path === "/api/codeworld/teacher/submissions" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(
+          res,
+          codeworld.teacherSubmissions(str(url.searchParams.get("class"), 80), {
+            taskId: qstr("taskId", 20),
+            userId: qstr("userId", 32),
+            limit: Number(url.searchParams.get("limit")) || 50,
+          }),
+        );
+      }
+      if (path === "/api/codeworld/teacher/audit" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(
+          res,
+          codeworld.teacherAudit(qstr("class"), Number(url.searchParams.get("limit")) || 50),
+        );
+      }
+      if (path === "/api/codeworld/teacher/rejudge" && req.method === "POST") {
+        if (user.role !== "teacher") throw error(403, "此操作仅供教师使用。");
+        const d = await body(req);
+        limited(`cw-rejudge:${user.id}`, 20, 60000);
+        return json(
+          res,
+          codeworld.rejudge(user, {
+            userId: str(d.userId, 32),
+            taskId: str(d.taskId, 20),
+          }),
+        );
       }
       throw error(404, "接口不存在。");
     }

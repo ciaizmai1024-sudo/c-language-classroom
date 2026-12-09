@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
+import { applyMigrations } from "./migrations.mjs";
 import { resolve, dirname } from "node:path";
 import { randomBytes, scrypt, timingSafeEqual, createHash } from "node:crypto";
 import { promisify } from "node:util";
@@ -138,6 +139,8 @@ for (const { class: cls } of db
        SELECT ?,?,?,1,? WHERE NOT EXISTS(
          SELECT 1 FROM knowledge WHERE class=? AND course=? AND topic=?)`,
     ).run(cls, "C语言程序设计", t, Date.now(), cls, "C语言程序设计", t);
+// 版本化迁移（CodeWorld 等命名空间表）：只加表/加列，重复启动幂等。
+applyMigrations(db);
 export const all = (sql, ...args) => db.prepare(sql).all(...args);
 export const get = (sql, ...args) => db.prepare(sql).get(...args);
 export const run = (sql, ...args) => db.prepare(sql).run(...args);

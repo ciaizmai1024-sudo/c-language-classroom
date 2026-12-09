@@ -1,0 +1,493 @@
+// CodeWorld 后端集成测试：班级开关、教师权限、存档与宠物动作、正式任务判题与奖励、
+// 练习票联动（原子消费 + 同事务发奖 + 幂等）、跨学生隔离、重判、离线不衰减。
+// 用临时 SQLite + 随机端口，不连生产库。
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { TASKS } from "../lib/codeworld/tasks.mjs";
+import { SPECIES, ITEMS } from "../lib/codeworld/game.mjs";
+import { questions } from "../server/questions.mjs";
+
+const dir = mkdtempSync(join(tmpdir(), "codeworld-api-"));
+const password = "Codeworld-Password-123!";
+const CLASS = "26计算机职教高考班";
+const bank = new Map(questions.map((q) => [q.id, q]));
+let backend, base;
+const cookie = {};
+
+const env = {
+  ...process.env,
+  DB_PATH: join(dir, "db.sqlite"),
+  HOST: "127.0.0.1",
+  OMLX_BASE_URL: "http://127.0.0.1:9/v1",
+  OMLX_MODEL: "TEST-QWEN",
+  OMLX_API_KEY: "TEST-KEY",
+};
+
+async function account(id, role) {
+  const child = spawn(
+    process.execPath,
+    ["server/manage.mjs", "create", id, `学生${id}`, role],
+    { env: { ...env, ACCOUNT_PASSWORD: password }, stdio: "pipe" },
+  );
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0);
+}
+async function call(path, method = "GET", data, who) {
+  return fetch(base + path, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Classroom-Request": "1",
+      ...(who ? { Cookie: cookie[who] } : {}),
+    },
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  });
+}
+async function api(path, method = "GET", data, who) {
+  const r = await call(path, method, data, who);
+  return [r.status, await r.json()];
+}
+// 只有断言「这次调用必须成功」时使用：失败就把服务端给的原因抛出来，便于定位。
+async function ok(path, method = "GET", data, who) {
+  const [status, body] = await api(path, method, data, who);
+  if (status >= 400) throw new Error(`${method} ${path} -> ${status} ${body.error ?? ""}`);
+  return body;
+}
+
+function sql(statement, ...args) {
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const { run } = await import('./server/db.mjs'); run(process.env.STMT, ...JSON.parse(process.env.ARGS));`,
+    ],
+    { env: { ...env, STMT: statement, ARGS: JSON.stringify(args) }, stdio: "pipe" },
+  );
+}
+function rows(statement) {
+  return JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { all } from './server/db.mjs'; process.stdout.write(JSON.stringify(all(process.env.STMT)));`,
+      ],
+      { env: { ...env, STMT: statement }, stdio: "pipe" },
+    ).toString(),
+  );
+}
+
+const task = (id) => TASKS.find((t) => t.id === id);
+
+before(async () => {
+  for (const [id, role] of [
+    ["cw_teacher", "teacher"],
+    ["cw_a", "student"],
+    ["cw_b", "student"],
+  ])
+    await account(id, role);
+  backend = spawn(process.execPath, ["server/index.mjs"], {
+    env: { ...env, PORT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const startup = await new Promise((resolve, reject) => {
+    backend.stdout.once("data", (c) => resolve(c.toString()));
+    backend.once("error", reject);
+    setTimeout(() => reject(Error("startup timeout")), 10000).unref();
+  });
+  base = startup.trim().split(" ").pop();
+  for (const id of ["cw_teacher", "cw_a", "cw_b"]) {
+    const r = await fetch(`${base}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Classroom-Request": "1" },
+      body: JSON.stringify({ id, password }),
+    });
+    assert.equal(r.status, 200, `登录 ${id} 失败：${await r.text()}`);
+    cookie[id] = r.headers.get("set-cookie").split(";")[0];
+  }
+});
+after(async () => {
+  backend?.kill("SIGTERM");
+  await once(backend, "exit");
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("默认全班关闭：学生连任务列表都进不来", async () => {
+  const cfg = await ok("/api/codeworld/config", "GET", undefined, "cw_a");
+  assert.equal(cfg.enabled, false);
+  assert.equal(cfg.classroomMode, false);
+  assert.equal(cfg.taskCount, TASKS.length);
+  assert.equal(cfg.language, "codeworld-c-subset/1");
+  const [status, body] = await api("/api/codeworld/tasks", "GET", undefined, "cw_a");
+  assert.equal(status, 403);
+  assert.match(body.error, /还没有开放/);
+  const [s2] = await api(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-01", code: task("cw-if-01").solution },
+    "cw_a",
+  );
+  assert.equal(s2, 403);
+});
+
+test("教师按班开关，学生不能自己开", async () => {
+  const { classes } = await ok("/api/codeworld/teacher/classes", "GET", undefined, "cw_teacher");
+  const row = classes.find((c) => c.class === CLASS);
+  assert.ok(row, "教师看不到自己班");
+  assert.equal(row.enabled, 0);
+  assert.equal(row.saves, 0);
+  const [selfServe] = await api(
+    "/api/codeworld/teacher/classes",
+    "POST",
+    { class: CLASS, enabled: true },
+    "cw_a",
+  );
+  assert.equal(selfServe, 403);
+  const opened = await ok(
+    "/api/codeworld/teacher/classes",
+    "POST",
+    { class: CLASS, enabled: true },
+    "cw_teacher",
+  );
+  assert.equal(opened.enabled, 1);
+  const cfg = await ok("/api/codeworld/config", "GET", undefined, "cw_a");
+  assert.equal(cfg.enabled, true);
+});
+
+test("孵化/起名领取：三种宠物差异明显，未孵化不能做动作", async () => {
+  const [bad] = await api("/api/codeworld/save/egg", "POST", { species: "pikachu" }, "cw_a");
+  assert.equal(bad, 400);
+  const egg = await ok("/api/codeworld/save/egg", "POST", { species: "huoli" }, "cw_a");
+  assert.equal(egg.save.hatched, false);
+  assert.equal(egg.save.stage, 1);
+  assert.equal(egg.save.petName, "");
+  assert.equal(egg.save.hunger, SPECIES.huoli.base.hunger);
+  const [actTooEarly, early] = await api("/api/codeworld/pet/act", "POST", { action: "feed" }, "cw_a");
+  assert.equal(actTooEarly, 409);
+  assert.match(early.error, /还没孵化/);
+  const [eggAgain] = await api("/api/codeworld/save/egg", "POST", { species: "tanko" }, "cw_a");
+  assert.equal(eggAgain, 409);
+  const [noName] = await api("/api/codeworld/save/hatch", "POST", { name: "  " }, "cw_a");
+  assert.equal(noName, 400);
+  const named = await ok("/api/codeworld/save/hatch", "POST", { name: "小炭" }, "cw_a");
+  assert.equal(named.save.petName, "小炭");
+  assert.equal(named.save.hatched, true);
+  assert.equal(named.save.coins, SPECIES.huoli.starter.coins);
+  assert.equal(named.save.inventory.food, SPECIES.huoli.starter.items.food);
+  const [again] = await api("/api/codeworld/save/hatch", "POST", { name: "换个名" }, "cw_a");
+  assert.equal(again, 409);
+  // 差异明显：基础属性不同、阶段名不同、道具与经验系数不同
+  assert.notEqual(SPECIES.huoli.base.hunger, SPECIES.tanko.base.hunger);
+  assert.notEqual(SPECIES.tanko.base.energy, SPECIES.leki.base.energy);
+  assert.ok(
+    new Set([SPECIES.huoli.stages.join(), SPECIES.tanko.stages.join(), SPECIES.leki.stages.join()])
+      .size === 3,
+  );
+  for (const s of Object.values(SPECIES)) assert.equal(s.stages.length, 3);
+  const b = await ok("/api/codeworld/save/egg", "POST", { species: "tanko" }, "cw_b");
+  assert.equal(b.save.hunger, SPECIES.tanko.base.hunger);
+  await ok("/api/codeworld/save/hatch", "POST", { name: "苔苔" }, "cw_b");
+  assert.equal(rows(`SELECT COUNT(*) n FROM codeworld_saves`)[0].n, 2);
+});
+
+test("动作是服务端算的：喂食消耗库存、睡觉挡住别的动作、离线不衰减", async () => {
+  const before = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const fed = await ok("/api/codeworld/pet/act", "POST", { action: "feed" }, "cw_a");
+  assert.ok(fed.save.hunger > before.hunger || fed.save.hunger === 100);
+  assert.equal(fed.save.inventory.food, before.inventory.food - 1);
+  const played = await ok("/api/codeworld/pet/act", "POST", { action: "play" }, "cw_a");
+  assert.ok(played.save.energy < fed.save.energy);
+  assert.ok(played.save.xp > played.save.xp - played.xpGained);
+  const slept = await ok("/api/codeworld/pet/act", "POST", { action: "sleep" }, "cw_a");
+  assert.equal(slept.save.state, "sleeping");
+  const [blocked] = await api("/api/codeworld/pet/act", "POST", { action: "train" }, "cw_a");
+  assert.equal(blocked, 400);
+  const awake = await ok("/api/codeworld/pet/act", "POST", { action: "wake" }, "cw_a");
+  assert.equal(awake.save.state, "awake");
+  const [badAction] = await api("/api/codeworld/pet/act", "POST", { action: "dance" }, "cw_a");
+  assert.equal(badAction, 400);
+  // 把库存清零后再喂 → 应该被挡住（去商店买）
+  sql("UPDATE codeworld_items SET qty=0 WHERE user_id='cw_a'");
+  const [noFood] = await api("/api/codeworld/pet/act", "POST", { action: "feed" }, "cw_a");
+  assert.equal(noFood, 400);
+  // 离线：last_seen 放到很久以前，再读存档也不能改属性
+  sql("UPDATE codeworld_saves SET last_seen=? WHERE user_id='cw_a'", Date.now() - 30 * 86400000);
+  const then = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const now = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.deepEqual(
+    [now.hunger, now.mood, now.energy, now.coins, now.xp, now.stage],
+    [then.hunger, then.mood, then.energy, then.coins, then.xp, then.stage],
+  );
+  assert.ok(now.lastSeen > then.lastSeen || now.lastSeen >= then.lastSeen);
+});
+
+test("商店与房屋：金币只在服务端扣，金币不足直接挡", async () => {
+  sql("UPDATE codeworld_saves SET coins=coins+400 WHERE user_id='cw_a'");
+  const save = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const item = Object.values(ITEMS)[0];
+  const bought = await ok("/api/codeworld/shop/buy", "POST", { item: item.id, qty: 2 }, "cw_a");
+  assert.equal(bought.save.coins, save.coins - item.price * 2);
+  assert.equal(bought.save.inventory[item.id], save.inventory[item.id] + 2);
+  const [poor] = await api("/api/codeworld/shop/buy", "POST", { item: "blanket", qty: 20 }, "cw_a");
+  assert.equal(poor, 400);
+  const [badItem] = await api("/api/codeworld/shop/buy", "POST", { item: "sword", qty: 1 }, "cw_a");
+  assert.equal(badItem, 400);
+  const house = await ok("/api/codeworld/house/buy", "POST", { house: "cabin" }, "cw_a");
+  assert.equal(house.save.house, "cabin");
+  const [same] = await api("/api/codeworld/house/buy", "POST", { house: "cabin" }, "cw_a");
+  assert.equal(same, 409);
+});
+
+test("正式任务：服务端重跑，客户端不传测试输入；奖励只发一次", async () => {
+  const list = await ok("/api/codeworld/tasks", "GET", undefined, "cw_a");
+  assert.equal(list.tasks.length, TASKS.length);
+  const one = list.tasks.find((t) => t.id === "cw-if-04");
+  assert.equal(one.solution, undefined);
+  assert.equal(one.anti, undefined);
+  assert.ok(one.cases.every((c) => c.expect), "公开用例要能看到期望");
+  assert.equal(one.cases.length < task("cw-if-04").cases.length, true, "有用例没公开（防背答案）");
+  assert.equal(one.progress, null);
+
+  const first = await ok(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-04", code: task("cw-if-04").solution },
+    "cw_a",
+  );
+  assert.equal(first.result.passed, true);
+  assert.equal(first.result.judgedBy, "server");
+  assert.equal(first.result.totalCases, task("cw-if-04").cases.length);
+  // 小木屋：任务金币按房屋加成放大（学生传的数字不算数）
+  assert.equal(first.reward.coins, Math.round(task("cw-if-04").reward.coins * 1.15));
+  assert.equal(first.reward.xp, task("cw-if-04").reward.xp);
+  assert.equal(first.rewarded, true);
+
+  const again = await ok(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-04", code: task("cw-if-04").solution },
+    "cw_a",
+  );
+  assert.equal(again.result.passed, true);
+  assert.equal(again.rewarded, false);
+  assert.equal(again.reward, null);
+  assert.equal(again.progress.attempts, 2);
+
+  const wrong = await ok(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-04", code: task("cw-if-04").anti },
+    "cw_a",
+  );
+  assert.equal(wrong.result.passed, false);
+  assert.ok(wrong.result.cases.some((c) => !c.passed));
+  assert.equal(wrong.rewarded, false);
+
+  const [unknown] = await api(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-99", code: "int a = 1;" },
+    "cw_a",
+  );
+  assert.equal(unknown, 404);
+  const [tooLong] = await api(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-01", code: "// " + "x".repeat(5000) },
+    "cw_a",
+  );
+  assert.equal(tooLong, 400);
+});
+
+test("拼接类任务：少一块就不判过", async () => {
+  const t = task("cw-if-17");
+  const [status, body] = await api(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: t.id, code: "int need = 3;\nfeed();" },
+    "cw_a",
+  );
+  assert.equal(status, 200);
+  assert.equal(body.result.passed, false);
+  assert.equal(body.result.reason, "missing-pieces");
+  assert.deepEqual(body.result.missingPieces, ["if (food < need) {", "}"]);
+});
+
+test("并发重复提交只发一份奖，跨学生互不串档", async () => {
+  const t = task("cw-if-02");
+  const before = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const hits = await Promise.all(
+    Array.from({ length: 3 }, () => call("/api/codeworld/tasks/submit", "POST", { taskId: t.id, code: t.solution }, "cw_a")),
+  );
+  const bodies = await Promise.all(hits.map((h) => h.json()));
+  const rewarded = bodies.filter((b, i) => hits[i].status === 200 && b.rewarded).length;
+  assert.equal(rewarded, 1, "同一次任务只该发一次奖");
+  const after = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(after.coins, before.coins + Math.round(t.reward.coins * 1.15));
+  const audit = await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher");
+  assert.equal(audit.filter((r) => r.kind === "task" && r.ref === t.id).length, 1);
+  // 另一个学生做同一题，不该看到别人的进度
+  const b = await ok(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: t.id, code: task(t.id).anti },
+    "cw_b",
+  );
+  assert.equal(b.result.passed, false);
+  const bList = await ok("/api/codeworld/tasks", "GET", undefined, "cw_b");
+  assert.equal(bList.tasks.find((x) => x.id === t.id).progress.attempts, 1);
+  const aList = await ok("/api/codeworld/tasks", "GET", undefined, "cw_a");
+  assert.equal(aList.tasks.find((x) => x.id === t.id).progress.passed, true);
+  assert.notEqual((await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save.petName, before.petName);
+});
+
+test("课堂模式：只开放到教师指定的课，越过的课提交被挡", async () => {
+  await ok(
+    "/api/codeworld/teacher/classes",
+    "POST",
+    { class: CLASS, enabled: true, classroomMode: true, maxOrder: 3 },
+    "cw_teacher",
+  );
+  const list = await ok("/api/codeworld/tasks", "GET", undefined, "cw_b");
+  assert.equal(list.tasks.filter((t) => !t.locked).length, 3);
+  const [locked] = await api(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-09", code: task("cw-if-09").solution },
+    "cw_b",
+  );
+  assert.equal(locked, 403);
+  await ok(
+    "/api/codeworld/teacher/classes",
+    "POST",
+    { class: CLASS, enabled: true, classroomMode: false, maxOrder: 0 },
+    "cw_teacher",
+  );
+  const done = await ok(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-09", code: task("cw-if-09").solution },
+    "cw_b",
+  );
+  assert.equal(done.result.passed, true);
+  const [badRange] = await api(
+    "/api/codeworld/teacher/classes",
+    "POST",
+    { class: CLASS, enabled: true, classroomMode: true, maxOrder: 999 },
+    "cw_teacher",
+  );
+  assert.equal(badRange, 400);
+});
+
+test("教师重判不发奖；学生不能调教师接口", async () => {
+  const auditBefore = await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher");
+  const view = await ok(
+    "/api/codeworld/teacher/rejudge",
+    "POST",
+    { userId: "cw_a", taskId: "cw-if-02" },
+    "cw_teacher",
+  );
+  assert.equal(view.result.passed, true);
+  assert.equal(view.result.judgedBy, "server-rejudge");
+  assert.equal(view.submission.taskRev, view.result.taskRev);
+  const auditAfter = await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher");
+  assert.equal(auditAfter.length, auditBefore.length, "重判不该新增奖励流水");
+  const [studentRejudge] = await api(
+    "/api/codeworld/teacher/rejudge",
+    "POST",
+    { userId: "cw_a", taskId: "cw-if-02" },
+    "cw_b",
+  );
+  assert.equal(studentRejudge, 403);
+  const [studentSummary] = await api(`/api/codeworld/teacher/summary?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_a");
+  assert.equal(studentSummary, 403);
+  const subs = await ok(
+    `/api/codeworld/teacher/submissions?class=${encodeURIComponent(CLASS)}&taskId=cw-if-02`,
+    "GET",
+    undefined,
+    "cw_teacher",
+  );
+  assert.ok(subs.length >= 2);
+  assert.ok(subs.every((s) => s.code));
+});
+
+test("练习联动：票一次性、attempts 与奖励同事务、重放不重复发", async () => {
+  let picked = null;
+  for (let i = 0; i < 12 && !picked; i++) {
+    const q = await ok(`/api/practice?topic=${encodeURIComponent("if语句")}`, "GET", undefined, "cw_a");
+    const b = bank.get(q.id);
+    assert.ok(b, "服务端发了一张不在题库里的题");
+    if (b.options.length) picked = { ticket: q.ticket, bank: b };
+    else await api("/api/practice", "POST", { ticket: q.ticket, answer: "0" }, "cw_a");
+  }
+  assert.ok(picked, "12 次里没抽到选择题，题库布局变了");
+  const saveBefore = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const attemptsBefore = rows("SELECT COUNT(*) n FROM attempts WHERE user_id='cw_a'")[0].n;
+  const first = await ok(
+    "/api/practice",
+    "POST",
+    { ticket: picked.ticket, answer: picked.bank.answer },
+    "cw_a",
+  );
+  assert.equal(first.correct, true);
+  const practiceCoins = Math.round(4 * 1.15); // 练习奖励同样吃小木屋加成
+  assert.equal(first.reward.coins, practiceCoins);
+  assert.equal(first.reward.xp, 6);
+  assert.match(first.reward.key, /^practice:/);
+  const saveAfter = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(saveAfter.coins, saveBefore.coins + practiceCoins);
+  assert.equal(rows("SELECT COUNT(*) n FROM attempts WHERE user_id='cw_a'")[0].n, attemptsBefore + 1);
+  // 重放同一张票：既不能再写 attempts，也不能再发奖
+  const [replay] = await api(
+    "/api/practice",
+    "POST",
+    { ticket: picked.ticket, answer: picked.bank.answer },
+    "cw_a",
+  );
+  assert.equal(replay, 409);
+  assert.equal(rows("SELECT COUNT(*) n FROM attempts WHERE user_id='cw_a'")[0].n, attemptsBefore + 1);
+  const audit = await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher");
+  assert.equal(audit.filter((r) => r.kind === "practice").length, 1);
+  // 答错不发奖
+  let second = null;
+  for (let i = 0; i < 12 && !second; i++) {
+    const q = await ok(`/api/practice?topic=${encodeURIComponent("if语句")}`, "GET", undefined, "cw_a");
+    const b = bank.get(q.id);
+    if (b.options.length) second = { ticket: q.ticket, bank: b };
+    else await api("/api/practice", "POST", { ticket: q.ticket, answer: "0" }, "cw_a");
+  }
+  const wrongAnswer = second.bank.options.find((o) => o !== second.bank.answer);
+  const bad = await ok("/api/practice", "POST", { ticket: second.ticket, answer: wrongAnswer }, "cw_a");
+  assert.equal(bad.correct, false);
+  assert.equal(bad.reward, undefined);
+  const audit2 = await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher");
+  assert.equal(audit2.filter((r) => r.kind === "practice").length, 1);
+});
+
+test("班级关掉后学生进不来，但存档和数据都不丢", async () => {
+  await ok("/api/codeworld/teacher/classes", "POST", { class: CLASS, enabled: false }, "cw_teacher");
+  const [closed] = await api("/api/codeworld/save", "GET", undefined, "cw_a");
+  assert.equal(closed, 403);
+  const [closedSubmit] = await api(
+    "/api/codeworld/tasks/submit",
+    "POST",
+    { taskId: "cw-if-01", code: task("cw-if-01").solution },
+    "cw_a",
+  );
+  assert.equal(closedSubmit, 403);
+  // 关掉班级不删存档；重新打开后原样还在
+  await ok("/api/codeworld/teacher/classes", "POST", { class: CLASS, enabled: true }, "cw_teacher");
+  const save = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(save.petName, "小炭");
+  const t = await ok(`/api/codeworld/teacher/summary?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher");
+  assert.equal(t.students.length, 2);
+  assert.ok(t.students.every((s) => s.has_save === 1));
+});
