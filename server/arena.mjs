@@ -3,7 +3,7 @@
 //   青铜=1–4 · 白银=5–9 · 铂金=10–13 · 钻石=14–16 · 王者=17–22。
 // 星数不再有 25 星上限，也不自动升段：所有学生都从青铜开始，初始星位按站内使用量折算
 // （练习判对、提交代码、对话、错题、在线运行），排位赛胜利再 +1 星，失败不扣星。
-// 升段靠晋级赛：当前段位满 10 星才能参加，从当前段位知识点题库随机抽 3 题，
+// 升段靠晋级赛：当前段位满 10 星才能参加，从当前段位知识点题库随机抽题（青铜 2 题、其余段位 4–9 题），
 // 答对（代码全部用例通过）2 题即升一段、星数重置为 1 星；失败扣 1 星。
 // 排位赛：AI 优先出题（生成的题必须通过服务端编译验证，否则退回内置编程题库），
 // 题目难度不超过“已学知识点”（knowledge 表；为空时默认到“运算与表达式”）。
@@ -50,11 +50,15 @@ export const TIER_TOPICS = [
 ];
 export const MAX_STARS = 25; // 展示参照：星数本身不再封顶，段位内满 10 星可打晋级赛
 export const PROMOTION_STARS = 10; // 参加晋级赛所需星数
-// 晋级赛题量逐级提升：青铜→白银 3 题，白银→黄金 4 题，黄金→铂金 5 题……以此类推。
-export const PROMO_QUESTIONS = TIERS.map((_, i) => Math.min(9, 3 + i));
-// 需要答对多少算晋级：约 2/3（青铜 3题对2，白银 4题对3，铂金 6题对4，王者 9题对6）。
+// 晋级赛题量：青铜只出 2 题（青铜学生大多手写、不上机，难度先降一档），
+// 白银→黄金 4 题，黄金→铂金 5 题……以此类推。
+export const PROMO_QUESTIONS = TIERS.map((_, i) =>
+  i === 0 ? 2 : Math.min(9, 3 + i),
+);
+// 需要答对多少算晋级：青铜 2题对1（只允许错 1 题），其余约 2/3（白银 4题对3，铂金 6题对4，王者 9题对6）。
 export function promoTarget(tier) {
   const i = Math.min(PROMO_QUESTIONS.length - 1, Math.max(0, tier));
+  if (i === 0) return 1;
   return Math.max(2, Math.round((PROMO_QUESTIONS[i] * 2) / 3));
 }
 const CC = process.env.CC || "cc";
@@ -895,7 +899,11 @@ export async function aiQuestionForTier(ctx, tier, avoidTitles = []) {
       {
         role: "user",
         content: `出一道 C 语言编程题，知识范围：${TIER_SCOPE[t]}。
-语法限制：${TIER_GATE[t]}。
+语法限制：${TIER_GATE[t]}。${
+          t === 0
+            ? `
+难度（青铜入门档）：一步计算就能做完——最多 2 个键盘输入（整数或一位小数），输出只有 1 行；不要多步换算，不要考浮点小数位细节。题面里必须写清 scanf 的写法（用空格还是逗号分隔）和一行完整样例输出。`
+            : ""}
 要求：贴近职校学生场景（成绩、宿舍、机房、超市等）；除文件题外输入从键盘读入（scanf，多个数用空格分隔），输出用 printf。题面和描述里不要出现英文双引号（需要引号时用中文引号）；answer 里的 C 代码双引号必须转义为 \\"，否则 JSON 会坏。
 tests 数组给 3 组：in 是键盘输入（多行用 \n），out 是期望输出（逐字符一致）。answer 是能通过全部测试的完整 C 代码。
 不要和这些题重复：${avoid.join("；") || "（无）"}，新题的场景、问法和数值数据必须与它们都明显不同。
@@ -925,7 +933,7 @@ JSON 格式：{"title":"题目名","description":"题面(含输入输出格式�
             tt.out.length < 800 &&
             tt.out.trim(),
         )
-        .slice(0, 3)
+        .slice(0, t === 0 ? 2 : 3)
     : [];
   if (
     !q?.title ||
@@ -1011,6 +1019,12 @@ async function promoMakeQuestions(ctx, tier, want, avoid) {
   }
   if (picked.length < want) {
     let pool = tierBankPool(tier).filter((q) => !used.has(normTitle(q.title)));
+    // 青铜只抽 level 1 入门题（先按难度排），不够时再用本段位其他题补齐。
+    if (tier === 0) {
+      const starter = pool.filter((q) => q.level === 1);
+      if (starter.length)
+        pool = [...starter, ...pool.filter((q) => q.level !== 1)];
+    }
     while (picked.length < want && pool.length) {
       const q = weightedPick(pool, tier);
       used.add(normTitle(q.title));
@@ -1589,6 +1603,19 @@ export async function promotionAnswer(user, data) {
   const idx = p.correct + p.wrong;
   if (idx >= qs.length) throw bad(409, "这场晋级赛已经到末题，请刷新状态。");
   const q = qs[idx];
+  // 原样粘回模板（只有注释和 return 0）时不算答错、也不扣星：先提醒学生写出来。
+  const bare = code
+    .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\s+/g, "");
+  if (
+    /^(#include<stdio\.h>)?intmain\(void\)\{return0;\}$/.test(bare) ||
+    (/完成这道题/.test(code) &&
+      !/\b(scanf|printf|puts|putchar|getchar|fgets|fputs)\b/.test(code))
+  )
+    throw bad(
+      400,
+      "这道题还没写：照着题面把 scanf 读入和 printf 输出写出来再提交（空模板不算答错，也不扣星，本题还能再交）。",
+    );
   const judged = await judge({ tests: JSON.stringify(q.tests) }, code);
   const pass = judged.passed === judged.total;
   const correct = p.correct + (pass ? 1 : 0);
