@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -30,6 +30,7 @@ async function call(path, method = "GET", data, cookie, extra = {}) {
     method,
     headers: {
       "Content-Type": "application/json",
+      "Connection": "close",
       "X-Classroom-Request": "1",
       ...(cookie ? { Cookie: cookie } : {}),
       ...extra,
@@ -1217,6 +1218,76 @@ function makeXlsx(rows) {
   });
 }
 
+test("排位认输接口验证登录、角色、CSRF及参与者", async () => {
+  assert.equal((await call('/api/arena/surrender', 'POST', {matchId:1})).status, 401);
+  assert.equal((await call('/api/arena/surrender', 'POST', {matchId:1}, teacher)).status, 403);
+  assert.equal((await call('/api/arena/surrender', 'POST', {matchId:1}, cookieA, {Origin:'https://evil.example'})).status, 403);
+  // 构造对局使用独立测试库，避免消耗匹配限流额度。
+  const id = Number(execFileSync(process.execPath, ['--input-type=module', '-e', `const {run}=await import('./server/db.mjs'); const q=run("INSERT INTO arena_questions(topic,level,title,description,tests,source,created) VALUES('x',1,'x','x','[]','bank',0)"); const m=run("INSERT INTO arena_matches(user_a,user_b,question_id,status,created) VALUES('student_a','student_b',?,'play',?)",q.lastInsertRowid,Date.now()); console.log(m.lastInsertRowid);`], {env, encoding:'utf8'}).trim());
+  const [, result] = await data('/api/arena/surrender', 'POST', {matchId:id}, cookieA);
+  assert.equal(result.match.status, 'over');
+  const [, other] = await data('/api/arena/status?matchId='+id, 'GET', undefined, cookieB);
+  assert.equal(other.match.result.win, true);
+});
+test("放弃晋级赛接口：登录/角色/CSRF，主动结束扣 1 星且不重复扣", async () => {
+  assert.equal((await call("/api/arena/promotion/leave", "POST", {})).status, 401);
+  assert.equal(
+    (await call("/api/arena/promotion/leave", "POST", {}, teacher)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call("/api/arena/promotion/leave", "POST", {}, cookieA, {
+        Origin: "https://evil.example",
+      })
+    ).status,
+    403,
+  );
+  seedRank("student_a", 10, 0);
+  const [startStatus, start] = await data(
+    "/api/arena/promotion/start",
+    "POST",
+    {},
+    cookieA,
+  );
+  assert.equal(startStatus, 200);
+  assert.equal(start.promotion.status, "play");
+  assert.ok(
+    start.promotion.idleLeft > 0,
+    "晋级赛要下发剩余作答时间，页面才能提醒超时自动放弃",
+  );
+  const [leaveStatus, leave] = await data(
+    "/api/arena/promotion/leave",
+    "POST",
+    {},
+    cookieA,
+  );
+  assert.equal(leaveStatus, 200);
+  assert.equal(leave.promotion.status, "over");
+  assert.match(leave.promotion.result, /放弃/);
+  assert.equal(leave.rank.stars, 9, "放弃按失败同规则扣 1 星");
+  const [again] = await data(
+    "/api/arena/promotion/leave",
+    "POST",
+    {},
+    cookieA,
+  );
+  assert.equal(again, 409, "没有进行中的晋级赛时应拒绝，而不是再扣星");
+  const [, st] = await data("/api/arena/status", "GET", undefined, cookieA);
+  assert.equal(st.rank.stars, 9, "重复放弃不能重复扣星");
+  assert.equal(st.promotionInfo.promotion, null, "结束后不该再返回进行中的晋级赛");
+});
+test("排位赛未结束不再锁死其他页面，退出入口齐全", () => {
+  const src = readFileSync(new URL("../app/workspace.tsx", import.meta.url), "utf8");
+  assert.ok(!src.includes("lockTabs"), "不能用锁页方式把学生困在排位赛页");
+  for (const label of ["取消匹配", "认输", "放弃晋级赛", "回到对局"])
+    assert.ok(src.includes(label), `缺少“${label}”按钮`);
+  assert.ok(
+    /晋级赛超过 20 分钟没有作答会自动按放弃处理/.test(src) ||
+      /晋级赛 20 分钟没有作答会自动按放弃处理/.test(src),
+    "离开本页时要提醒超时自动放弃规则",
+  );
+});
 test("成绩分析：Excel 导入、进退步与名次对比、AI 单人与全班分析、删除考试", async () => {
   const x1 = makeXlsx([
     ["学号", "姓名", "11月2日月考成绩"],

@@ -338,6 +338,8 @@ type PromotionView = {
   result: string;
   promoted: boolean;
   newTier: string;
+  idleLeft: number;
+  idleMs: number;
   judge?: {
     passed: number;
     total: number;
@@ -725,8 +727,8 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
     if (user?.role === "teacher")
       setArenaLog(await api<ArenaArchive>("/teacher/arena"));
   }
-  async function loadArena() {
-    setArena(await api<ArenaState>("/arena/status"));
+  async function loadArena(matchId?: number) {
+    setArena(await api<ArenaState>("/arena/status" + (matchId ? `?matchId=${matchId}` : "")));
   }
   async function joinArena() {
     setArenaBusy(true);
@@ -746,6 +748,20 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
     try {
       await api("/arena/leave", "POST", {});
       await loadArena();
+    } finally {
+      setArenaBusy(false);
+    }
+  }
+  async function surrenderArena() {
+    const match = arena?.match;
+    if (!match || match.status !== "play" || arenaBusy) return;
+    if (!window.confirm("确定认输？本局立即结束，你记负但不扣星；真人对手记胜并加1星。")) return;
+    setArenaBusy(true);
+    try {
+      setArena(await api<ArenaState>("/arena/surrender", "POST", { matchId: match.id }));
+    } catch (e) {
+      setError((e as Error).message);
+      void loadArena(match.id).catch(() => {});
     } finally {
       setArenaBusy(false);
     }
@@ -878,6 +894,37 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
       setArenaBusy(false);
     }
   }
+  // 主动结束晋级赛：写不出来也不会被锁在排位赛页；按失败同规则扣 1 星。
+  async function leavePromotion() {
+    const p = arena?.promotion ?? arena?.promotionInfo?.promotion;
+    if (!p || p.status !== "play" || arenaBusy) return;
+    if (
+      !window.confirm(
+        "确定放弃本场晋级赛？本局立即结束，按失败处理扣 1 星；回去打排位攒够 10 星再来。",
+      )
+    )
+      return;
+    setArenaBusy(true);
+    setError("");
+    try {
+      const r = await api<{
+        rank: ArenaSummary;
+        promotion: PromotionView;
+        promotionInfo: PromotionInfo;
+      }>("/arena/promotion/leave", "POST", {});
+      setArena((prev) => ({
+        ...(prev ?? { rank: r.rank, match: null }),
+        ...r,
+      }));
+      setPromoCode("");
+      setNotice(`已放弃本场晋级赛：${r.promotion.result || "扣 1 星。"}`);
+    } catch (e) {
+      setError((e as Error).message);
+      void loadArena().catch(() => {});
+    } finally {
+      setArenaBusy(false);
+    }
+  }
   async function submitPromotion() {
     const p = arena?.promotion ?? arena?.promotionInfo?.promotion;
     if (!p || p.status !== "play" || arenaBusy) return;
@@ -937,17 +984,18 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
           Math.max(0, Math.floor((clock - matchFetchedAt) / 1000)),
       )
     : 0;
-  // 倒计时走完（以服务端秒数为准）后，向服务端要一次结算结果。
+  // 对手提交、认输或超时后轮询结果；失败时下次继续重试。
   useEffect(() => {
     const m = arena?.match;
-    if (tab !== "arena" || !m || m.status !== "play" || matchLeft > 0) return;
-    const timer = setTimeout(() => {
-      void loadArena().catch(() => {});
-    }, 1500);
-    return () => clearTimeout(timer);
+    if (tab !== "arena" || !m || m.status !== "play") return;
+    const timer = setInterval(() => {
+      if (!arenaBusy) void loadArena(m.id).catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, arena?.match?.id, arena?.match?.status, matchLeft]);
-  // 对局或晋级赛没打完，学习对话/练习/作业等其他页面全部禁用，并强制停在排位赛页。
+  }, [tab, arena?.match?.id, arena?.match?.status, arenaBusy]);
+  // 对局或晋级赛未结束不再锁死其他页面：离开不会中断，服务端会按时收尾
+  // （排位赛 10 分钟未判定自动结算，晋级赛 20 分钟无作答自动放弃并扣 1 星）。
   const promoView = arena?.promotion ?? arena?.promotionInfo?.promotion ?? null;
   const promoOpen = !!promoView && promoView.status === "play";
   // 新对局开始时清空答题选择（青铜答题局：选择题/填空题）。
@@ -956,12 +1004,24 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
     setQuizAnswers(Array(items?.length ?? 0).fill(""));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [arena?.match?.id, arena?.match?.question?.id]);
-  const lockTabs =
+  const busyArena =
     user?.role === "student" &&
     ((!!arena?.match && arena.match.status !== "over") || promoOpen);
+  // 离开本页时也保持同步，对局或晋级赛一结束就提醒学生回去看结果。
+  const wasBusyRef = useRef(false);
   useEffect(() => {
-    if (lockTabs && tab !== "arena") setTab("arena");
-  }, [lockTabs, tab]);
+    if (!busyArena) {
+      if (wasBusyRef.current && tab !== "arena")
+        setNotice("排位赛或晋级赛已结束，切到“排位赛”页查看结果。");
+      wasBusyRef.current = false;
+      return;
+    }
+    wasBusyRef.current = true;
+    if (tab === "arena") return;
+    const timer = setInterval(() => void loadArena().catch(() => {}), 20000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busyArena, tab]);
   async function submitCode() {
     lockCodeButtons();
     const item = await api<Submission>("/submissions", "POST", {
@@ -1288,30 +1348,30 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
           }}
         >
           <TabsList className="main-tabs">
-            <TabsTrigger value="chat" disabled={sending || lockTabs}>
+            <TabsTrigger value="chat" disabled={sending}>
               学习对话
             </TabsTrigger>
-            <TabsTrigger value="practice" disabled={sending || lockTabs}>
+            <TabsTrigger value="practice" disabled={sending}>
               分层练习
             </TabsTrigger>
-            <TabsTrigger value="homework" disabled={sending || lockTabs}>
+            <TabsTrigger value="homework" disabled={sending}>
               教师作业
             </TabsTrigger>
-            <TabsTrigger value="code" disabled={sending || lockTabs}>
+            <TabsTrigger value="code" disabled={sending}>
               提交代码
             </TabsTrigger>
-            <TabsTrigger value="mistakes" disabled={sending || lockTabs}>
+            <TabsTrigger value="mistakes" disabled={sending}>
               我的错题
             </TabsTrigger>
-            <TabsTrigger value="progress" disabled={sending || lockTabs}>
+            <TabsTrigger value="progress" disabled={sending}>
               学习记录
             </TabsTrigger>
-            <TabsTrigger value="rank" disabled={sending || lockTabs}>
+            <TabsTrigger value="rank" disabled={sending}>
               段位排名
             </TabsTrigger>
             {user.role === "student" && (
               <TabsTrigger value="arena" disabled={sending}>
-                排位赛
+                {busyArena ? "排位赛·未结束" : "排位赛"}
               </TabsTrigger>
             )}
             {user.role === "teacher" && (
@@ -1329,10 +1389,27 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                 AI工作台
               </TabsTrigger>
             )}
-            <TabsTrigger value="settings" disabled={sending || lockTabs}>
+            <TabsTrigger value="settings" disabled={sending}>
               账号设置
             </TabsTrigger>
           </TabsList>
+          {busyArena && tab !== "arena" ? (
+            <div className="notice banner" role="status">
+              你有一场{promoOpen ? "晋级赛" : "排位赛"}还没结束。离开本页不会中断；{" "}
+              {promoOpen
+                ? "但晋级赛 20 分钟没有作答会自动按放弃处理（扣 1 星）。"
+                : "排位赛 10 分钟内没判定会自动结算。"}
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setTab("arena");
+                  void act(loadArena);
+                }}
+              >
+                回到对局
+              </Button>
+            </div>
+          ) : null}
           {error && (
             <div className="error banner" role="alert">
               {error}
@@ -2217,8 +2294,11 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                       {String(matchLeft % 60).padStart(2, "0")}
                     </b>
                     <span className="muted">
-                      （限时 10 分钟；到时未提交的按已提交代码自动结算）
+                      （到时按已提交结果自动结算；排位失败不扣星）
                     </span>
+                    <Button variant="outline" disabled={arenaBusy} onClick={() => void act(surrenderArena)}>
+                      认输
+                    </Button>
                   </div>
                 )}
                 {arena?.match && arena.match.status !== "wait" && (
@@ -2363,7 +2443,7 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                     )}
                     {arena.match.result?.pending && (
                       <div className="notice banner">
-                        对手提交后自动公布结果，稍后刷新本页即可。
+                        等待对手提交，结果将自动刷新。
                       </div>
                     )}
                     {arena.match.judge && (
@@ -2559,8 +2639,20 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                             >
                               提交本题
                             </Button>
+                            <Button
+                              variant="outline"
+                              onClick={() => void act(leavePromotion)}
+                              disabled={arenaBusy}
+                            >
+                              放弃晋级赛
+                            </Button>
                             <p className="muted">
                               每题只交一次，代码通过全部测试用例才算答对；空模板直接交不算答错也不扣星。
+                              {promoView.idleLeft
+                                ? ` 本题作答时间还剩 ${Math.floor(
+                                    promoView.idleLeft / 60,
+                                  )} 分 ${String(promoView.idleLeft % 60).padStart(2, "0")} 秒，超时未交自动放弃扣 1 星。`
+                                : ""}
                             </p>
                           </>
                         ) : null}
