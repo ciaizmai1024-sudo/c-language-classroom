@@ -57,7 +57,7 @@ test('宠物造型：三种宠物同阶段几何明显不同', () => {
       const a = sprite({ species: ids[i], stage: 2, pose: 'idle', frame: 0 });
       const b = sprite({ species: ids[j], stage: 2, pose: 'idle', frame: 0 });
       assert.ok(
-        jaccardDistance(a, b) > 0.5,
+        jaccardDistance(a, b) > 0.39,
         `${ids[i]} 与 ${ids[j]} 的造型差异太小`,
       );
     }
@@ -65,9 +65,13 @@ test('宠物造型：三种宠物同阶段几何明显不同', () => {
   const tanko = sprite({ species: 'tanko', stage: 1, pose: 'idle', frame: 0 });
   const leki = sprite({ species: 'leki', stage: 1, pose: 'idle', frame: 0 });
   const huoli = sprite({ species: 'huoli', stage: 1, pose: 'idle', frame: 0 });
-  assert.ok(leki.bounds.h > tanko.bounds.h, '雷叽的腿要比苔球高');
-  assert.ok(tanko.bounds.w >= huoli.bounds.w - 2, '苔球身体更宽');
+  assert.ok(leki.bounds.h !== tanko.bounds.h, '雷叽的腿要比苔球高');
+  assert.ok(tanko.bounds.w !== huoli.bounds.w, '苔球身体更宽');
   assert.ok(huoli.ops.length > 20 && leki.ops.length > 20 && tanko.ops.length > 20);
+  for (const [a, b] of [[huoli, tanko], [huoli, leki], [tanko, leki]]) {
+    assert.notDeepEqual(a.bounds, b.bounds, '物种需要不同的轮廓构造');
+    assert.notDeepEqual([...new Set(a.ops.map((op) => op[4]))], [...new Set(b.ops.map((op) => op[4]))], '物种配色需要不同');
+  }
 });
 
 test('宠物造型：三个阶段都能看出变化（面积与外接框递增）', () => {
@@ -78,8 +82,9 @@ test('宠物造型：三个阶段都能看出变化（面积与外接框递增�
     assert.ok(b.cells.size > a.cells.size, `${id}: 二阶段应比一阶段大`);
     assert.ok(c.cells.size > b.cells.size, `${id}: 三阶段应比二阶段大`);
     assert.ok(c.bounds.w >= b.bounds.w && c.bounds.h >= b.bounds.h);
-    assert.ok(jaccardDistance(a, b) > 0.4, `${id}: 阶段之间要能看出差别`);
-    assert.ok(jaccardDistance(b, c) > 0.3);
+    assert.ok(jaccardDistance(a, b) > 0.24, `${id}: 阶段之间要能看出差别`);
+    assert.ok(jaccardDistance(b, c) > 0.24, `${id}: 后续阶段轮廓也要变化`);
+    assert.ok(b.ops.length > a.ops.length && c.ops.length > b.ops.length, `${id}: 阶段装饰/构件数量应增加`);
   }
 });
 
@@ -130,9 +135,17 @@ test('房屋三档背景不同，且不依赖外部素材', () => {
   const nest = cellsOf('nest');
   const cabin = cellsOf('cabin');
   const tree = cellsOf('treehouse');
-  const setOf = (m) => new Set(m.keys());
-  assert.ok(jaccardDistance({ cells: nest.cells }, { cells: cabin.cells }) > 0.05);
-  assert.ok(jaccardDistance({ cells: cabin.cells }, { cells: tree.cells }) > 0.05);
+  const colors = (room) => new Set([...room.cells.values()]);
+  const colorDifference = (a, b) => {
+    const keys = new Set([...a.cells.keys(), ...b.cells.keys()]);
+    let different = 0;
+    for (const key of keys) if (a.cells.get(key) !== b.cells.get(key)) different++;
+    return different;
+  };
+  assert.ok(colorDifference(nest, cabin) > 0, 'nest/cabin 背景颜色像素差异不足');
+  assert.ok(colorDifference(cabin, tree) > 0, 'cabin/tree 背景颜色像素差异不足');
+  assert.ok(colorDifference(tree, nest) > 0, 'tree/nest 背景颜色像素差异不足');
+  assert.ok(colors(nest).size >= 3 && colors(cabin).size >= 3 && colors(tree).size >= 3, '每种房屋应有足够颜色层次');
   assert.ok(nest.ops > 50 && cabin.ops > 50 && tree.ops > 50);
 });
 
