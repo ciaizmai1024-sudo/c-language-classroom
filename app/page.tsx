@@ -1,5 +1,11 @@
 "use client";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type FormEvent,
+} from "react";
 import {
   BookOpen,
   ArrowUp,
@@ -637,6 +643,24 @@ export default function Home() {
     [examSel, setExamSel] = useState(""),
     [examBusy, setExamBusy] = useState(false);
   const examFile = useRef<HTMLInputElement>(null);
+  // CodeWorld 入口：首屏只渲染下面这块入口卡片，真正的模块（含像素宠物与预览 Worker）
+  // 只在用户点击入口时 dynamic import，不提前下载。
+  const [codeWorldView, setCodeWorldView] = useState<{
+    comp: ComponentType<{ user: User }> | null;
+    loading: boolean;
+  }>({ comp: null, loading: false });
+  const CwView = codeWorldView.comp;
+  async function loadCodeWorld() {
+    if (codeWorldView.comp || codeWorldView.loading) return;
+    setCodeWorldView({ comp: null, loading: true });
+    try {
+      const m = await import("./codeworld/CodeWorldApp");
+      setCodeWorldView({ comp: m.CodeWorldApp, loading: false });
+    } catch (e) {
+      setCodeWorldView({ comp: null, loading: false });
+      setError(`CodeWorld 组件加载失败：${(e as Error).message}`);
+    }
+  }
   const [arenaLog, setArenaLog] = useState<ArenaArchive | null>(null),
     [clock, setClock] = useState(() => Date.now()),
     [matchFetchedAt, setMatchFetchedAt] = useState(0);
@@ -1424,6 +1448,7 @@ export default function Home() {
               if (v === "rank") void act(() => loadRank());
               if (v === "arena") void act(loadArena);
               if (v === "exams") void act(loadExams);
+              if (v === "codeworld") void act(loadCodeWorld);
             }
           }}
         >
@@ -1469,6 +1494,9 @@ export default function Home() {
                 AI工作台
               </TabsTrigger>
             )}
+            <TabsTrigger value="codeworld" disabled={sending || lockTabs}>
+              CodeWorld
+            </TabsTrigger>
             <TabsTrigger value="settings" disabled={sending || lockTabs}>
               账号设置
             </TabsTrigger>
@@ -3316,6 +3344,22 @@ export default function Home() {
                 </form>
               </section>
             </div>
+          </TabsContent>
+          <TabsContent value="codeworld">
+            {CwView ? (
+              <CwView user={user} />
+            ) : (
+              <section className="content-panel">
+                <h3>CodeWorld：用 if 语句照顾一只宠物</h3>
+                <p className="muted">
+                  领蛋、孵化起名、喂食训练，都要靠你写出的判断；宠物状态、金币与奖励只由服务端计算，
+                  任务是否通过只认服务端判题。代码与宠物造型模块只在你点开这里之后才下载（无外部素材、无 CDN）。
+                </p>
+                <Button onClick={() => void act(loadCodeWorld)} disabled={codeWorldView.loading}>
+                  {codeWorldView.loading ? "正在载入 CodeWorld…" : "进入 CodeWorld"}
+                </Button>
+              </section>
+            )}
           </TabsContent>
           <TabsContent value="settings">
             {user.role === "teacher" && (
