@@ -414,9 +414,9 @@ function drawExtras(P, list, params, palette, cx, cy, frame, facing) {
     }
     if (kind === 'zzz') {
       const t = Math.floor(frame / 12) % 3;
-      P.put(cx + 5 + t, cy - 10 - t * 2, palette.L);
-      P.put(cx + 6 + t, cy - 10 - t * 2, palette.L);
-      P.put(cx + 4, cy - 8, palette.B);
+      P.put(cx + 5 + t, cy - 15 - t * 2, palette.L);
+      P.put(cx + 6 + t, cy - 15 - t * 2, palette.L);
+      P.put(cx + 4, cy - 13, palette.B);
     }
     if (kind === 'sparkle') {
       const t = Math.floor(frame / 6) % 4;
@@ -549,18 +549,22 @@ export function drawRoom(ctx, opts) {
   const wall = (x, y, c) => P.put(x, y, c);
   for (let i = 0; i < 10; i++) wall(2 + i, 4 + (i % 3), '#dfe9f2');
   if (house === 'nest') {
+    // 纸盒窝的宽底盘与低矮围边，与封闭木屋/树冠轮廓明确区分。
+    P.box(1, SCENE.ground - 4, 20, 4, '#c98f4a');
     P.box(4, SCENE.ground - 6, 12, 6, '#c98f4a');
     P.box(4, SCENE.ground - 7, 12, 1, '#e0aa63');
     P.box(8, SCENE.ground - 4, 4, 4, '#8f5f2c');
     P.box(15, SCENE.ground - 3, 2, 2, '#b07c3c');
   }
   if (house === 'cabin') {
-    P.box(3, SCENE.ground - 8, 14, 8, '#c8a37a');
+    P.box(2, SCENE.ground - 10, 17, 10, '#c8a37a');
     for (let r = 0; r < 7; r++) P.box(4 + r, SCENE.ground - 12 + r, 12 - r * 2, 1, '#9d7649');
     P.box(8, SCENE.ground - 5, 4, 5, '#7d5a34');
     P.box(14, SCENE.ground - 6, 2, 2, '#eaf2f8');
   }
   if (house === 'treehouse') {
+    // 树冠覆盖更大墙面区域，不仅靠少量树叶点缀区分。
+    P.box(0, 1, 22, 8, '#5f9a5c');
     P.box(6, SCENE.ground - 12, 3, 12, '#8a6b45');
     for (let r = 0; r < 6; r++) P.box(2 + r, SCENE.ground - 20 + r, 12 - r, 1, '#5f9a5c');
     P.box(4, SCENE.ground - 14, 10, 5, '#c8a37a');
