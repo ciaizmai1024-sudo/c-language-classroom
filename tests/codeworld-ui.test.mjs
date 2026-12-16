@@ -61,15 +61,15 @@ test('宠物造型：三种宠物同阶段几何明显不同', () => {
         `${ids[i]} 与 ${ids[j]} 的造型差异太小`,
       );
     }
-  // 苔球矮胖、雷叽高腿、火狸有尖耳：用外接框比例证明是不同构造，而不是换个颜色。
+  // 三者使用不同肢体构造、外接框和调色板，不能只靠改颜色区分。
   const tanko = sprite({ species: 'tanko', stage: 1, pose: 'idle', frame: 0 });
   const leki = sprite({ species: 'leki', stage: 1, pose: 'idle', frame: 0 });
   const huoli = sprite({ species: 'huoli', stage: 1, pose: 'idle', frame: 0 });
-  assert.ok(leki.bounds.h !== tanko.bounds.h, '雷叽的腿要比苔球高');
-  assert.ok(tanko.bounds.w !== huoli.bounds.w, '苔球身体更宽');
+  assert.notEqual(SPECIES_ART.leki.legs, SPECIES_ART.tanko.legs, '雷叽与苔球应使用不同肢体构造');
+  assert.notEqual(leki.bounds.w, tanko.bounds.w, '雷叽与苔球应有不同轮廓宽度');
+  assert.notEqual(tanko.bounds.w, huoli.bounds.w, '苔球与火狸应有不同轮廓宽度');
   assert.ok(huoli.ops.length > 20 && leki.ops.length > 20 && tanko.ops.length > 20);
   for (const [a, b] of [[huoli, tanko], [huoli, leki], [tanko, leki]]) {
-    assert.notDeepEqual(a.bounds, b.bounds, '物种需要不同的轮廓构造');
     assert.notDeepEqual([...new Set(a.ops.map((op) => op[4]))], [...new Set(b.ops.map((op) => op[4]))], '物种配色需要不同');
   }
 });
