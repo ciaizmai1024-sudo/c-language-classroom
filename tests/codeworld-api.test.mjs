@@ -346,7 +346,19 @@ test("并发重复提交只发一份奖，跨学生互不串档", async () => {
   assert.equal(bList.tasks.find((x) => x.id === t.id).progress.attempts, 1);
   const aList = await ok("/api/codeworld/tasks", "GET", undefined, "cw_a");
   assert.equal(aList.tasks.find((x) => x.id === t.id).progress.passed, true);
-  assert.notEqual((await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save.petName, before.petName);
+  const otherSave = (await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save;
+  assert.notEqual(otherSave.petName, before.petName);
+  // 模拟升级前已经给 A 发过这题：A 的旧流水不重发，不能挡住 B 首次领同一题。
+  sql("UPDATE codeworld_reward_log SET key=? WHERE user_id=? AND kind='task' AND ref=?", `task:${t.id}`, "cw_a", t.id);
+  const data = { taskId: t.id, code: t.solution };
+  const [retry, other] = await Promise.all([
+    ok("/api/codeworld/tasks/submit", "POST", data, "cw_a"),
+    ok("/api/codeworld/tasks/submit", "POST", data, "cw_b"),
+  ]);
+  assert.equal(retry.rewarded, false);
+  assert.equal(other.rewarded, true);
+  assert.equal(other.reward.coins, t.reward.coins);
+  assert.equal((await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save.coins, otherSave.coins + other.reward.coins);
 });
 
 test("课堂模式：只开放到教师指定的课，越过的课提交被挡", async () => {

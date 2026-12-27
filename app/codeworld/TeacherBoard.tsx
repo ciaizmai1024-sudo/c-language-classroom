@@ -26,21 +26,7 @@ export function TeacherBoard({ config, onError, onNotice }: TeacherBoardProps) {
   const [rejudge, setRejudge] = useState<Record<string, RejudgeView>>({});
   const [busy, setBusy] = useState(false);
 
-  const refresh = useCallback(async () => {
-    setBusy(true);
-    try {
-      const c = await codeworldApi.teacherClasses();
-      setClasses(c.classes);
-      const pick = cls || c.classes[0]?.class || "";
-      if (pick) await loadClass(pick);
-    } catch (e) {
-      onError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }, [cls, onError]);
-
-  async function loadClass(name: string) {
+  const loadClass = useCallback(async (name: string) => {
     setCls(name);
     try {
       const [s, sub, aud] = await Promise.all([
@@ -55,12 +41,25 @@ export function TeacherBoard({ config, onError, onNotice }: TeacherBoardProps) {
     } catch (e) {
       onError((e as Error).message);
     }
-  }
+  }, [onError]);
 
   useEffect(() => {
-    void refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    let active = true;
+    void codeworldApi.teacherClasses().then(async ({ classes: rows }) => {
+      if (!active) return;
+      setClasses(rows);
+      if (!rows[0]) return;
+      setBusy(true);
+      try {
+        await loadClass(rows[0].class);
+      } finally {
+        if (active) setBusy(false);
+      }
+    }).catch((e: Error) => {
+      if (active) onError(e.message);
+    });
+    return () => { active = false; };
+  }, [loadClass, onError]);
 
   async function toggle(
     row: TeacherClass,
@@ -215,7 +214,7 @@ export function TeacherBoard({ config, onError, onNotice }: TeacherBoardProps) {
                   <th>结果</th>
                   <th>状态</th>
                   <th>代码</th>
-                  <th></th>
+                  <th>操作</th>
                 </tr>
               </thead>
               <tbody>

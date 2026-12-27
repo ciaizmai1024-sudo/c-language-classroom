@@ -1842,15 +1842,18 @@ export const server = http.createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD")
       throw error(405, "请求方法错误。");
     const root = resolve("dist-local");
+    const hashedAsset = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(path);
     let file = resolve(root, "." + decodeURIComponent(path));
     if (file !== root && !file.startsWith(root + sep))
       throw error(403, "路径错误。");
     try {
-      if ((await stat(file)).isDirectory()) file = resolve(root, "index.html");
+      if (!(await stat(file)).isFile()) throw error(404, "文件不存在。");
     } catch {
+      if (hashedAsset) throw error(404, "静态资源不存在，请刷新页面。");
       file = resolve(root, "index.html");
     }
     const content = await readFile(file);
+    if (hashedAsset) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     const types = {
       ".html": "text/html; charset=utf-8",
       ".js": "text/javascript; charset=utf-8",

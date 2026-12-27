@@ -98,9 +98,9 @@ test('九种状态各自画出不同像素，且反馈物确实出现在画面�
   }
   for (let i = 0; i < POSES.length; i++)
     for (let j = i + 1; j < POSES.length; j++)
-      assert.notEqual(
-        [...seen.get(POSES[i]).cells.entries()].sort().join('|'),
-        [...seen.get(POSES[j]).cells.entries()].sort().join('|'),
+      assert.notDeepEqual(
+        seen.get(POSES[i]).cells,
+        seen.get(POSES[j]).cells,
         `${POSES[i]} 与 ${POSES[j]} 画面相同`,
       );
   const idle = seen.get('idle');
@@ -117,8 +117,8 @@ test('九种状态各自画出不同像素，且反馈物确实出现在画面�
     train.bounds.w + train.bounds.x > idle.bounds.w + idle.bounds.x,
     '训练要有器械在身前',
   );
-  assert.notDeepEqual([...sad.cells.keys()].sort(), [...idle.cells.keys()].sort());
-  assert.notDeepEqual([...happy.cells.keys()].sort(), [...idle.cells.keys()].sort());
+  assert.notDeepEqual(keyset(sad), keyset(idle));
+  assert.notDeepEqual(keyset(happy), keyset(idle));
   const evolveFlash = sprite({ ...base, pose: 'evolve', frame: 3 });
   assert.ok(evolveFlash.ops.some((o) => o[4] === '#ffffff'), '进化要有闪光');
   const static0 = sprite({ ...base, pose: 'idle', frame: 0 });
@@ -135,7 +135,7 @@ test('房屋三档背景不同，且不依赖外部素材', () => {
   const nest = cellsOf('nest');
   const cabin = cellsOf('cabin');
   const tree = cellsOf('treehouse');
-  const colors = (room) => new Set([...room.cells.values()]);
+  const colors = (room) => new Set(room.cells.values());
   const colorDifference = (a, b) => {
     const keys = new Set([...a.cells.keys(), ...b.cells.keys()]);
     let different = 0;
@@ -168,23 +168,38 @@ test('状态到姿势：只看服务端返回的存档，不做本地猜测', ()
 
 class FakeWorker {
   constructor() {
-    this.handlers = [];
+    this.handlers = new Map();
     this.sent = [];
     this.terminated = false;
   }
-  addEventListener(_type, fn) {
-    this.handlers.push(fn);
+  addEventListener(type, fn) {
+    this.handlers.set(type, fn);
   }
   postMessage(msg) {
     this.sent.push(msg);
   }
   reply(result) {
-    for (const h of this.handlers) h({ data: result });
+    this.handlers.get('message')?.({ data: result });
   }
   terminate() {
     this.terminated = true;
   }
 }
+
+test('Worker 加载失败会结束等待、回收实例并允许重试', async () => {
+  const worker = new FakeWorker();
+  const next = new FakeWorker();
+  const session = new PreviewSession({ createWorker: () => worker.terminated ? next : worker });
+  const pending = session.load('feed();');
+  worker.handlers.get('error')();
+  assert.equal((await pending).status, 'rejected');
+  assert.equal(session.busy, false);
+  assert.equal(worker.terminated, true);
+  const retry = session.load('feed();');
+  assert.equal(next.sent.length, 1);
+  session.dispose();
+  assert.equal((await retry).status, 'cancelled');
+});
 
 const SAMPLE_EVENTS = [
   { seq: 1, type: 'program_start', line: 1, column: 1, offset: 0, end: 5, depth: 0, scenarioVars: { food: 2 } },

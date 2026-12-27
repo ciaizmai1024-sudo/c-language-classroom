@@ -301,11 +301,14 @@ export function readSave(user) {
 function grantReward({ userId, kind, ref, coins, xp, now, house }) {
   const s = get("SELECT xp,house FROM codeworld_saves WHERE user_id=?", userId);
   if (!s) return null; // 没有存档就不发奖，不留下空头流水
+  // 旧版任务 key 只含任务 ID。保留已发流水，同时让同一任务可分别奖励不同学生。
+  if (kind === "task" && get("SELECT 1 FROM codeworld_reward_log WHERE key=? AND user_id=?", `task:${ref}`, userId)) return null;
+  const key = kind === "task" ? `task:${JSON.stringify([userId, ref])}` : `${kind}:${ref}`;
   const real = coins ? rewardCoins(coins, house ?? s.house ?? "nest") : 0;
   const r = run(
     `INSERT INTO codeworld_reward_log(key,user_id,kind,ref,coins,xp,created)
      VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING`,
-    `${kind}:${ref}`,
+    key,
     userId,
     kind,
     ref,
@@ -323,7 +326,7 @@ function grantReward({ userId, kind, ref, coins, xp, now, house }) {
     now,
     userId,
   );
-  return { coins: real, xp: xp ?? 0, key: `${kind}:${ref}` };
+  return { coins: real, xp: xp ?? 0, key };
 }
 
 export function petAct(user, action) {

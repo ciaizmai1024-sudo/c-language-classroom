@@ -1,11 +1,11 @@
 // CodeWorld 教学任务区：任务列表 + 代码编辑 + Worker 预览事件游标 + 服务端正式判题。
 // 预览只用于自测（用例来自任务公开用例、场景变量可在本地试改），
 // 是否通过、发多少奖励只认 POST /api/codeworld/tasks/submit 返回的服务端结果。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { codeworldApi, type CwCaseResult, type CwSave, type CwSubmitView, type CwTask } from "./api";
 import { PetCanvas, type PetPose } from "./PetCanvas";
 import { ACTION_FX, PreviewSession, SPEEDS, buildTrace } from "./previewSession.mjs";
-import type { PreviewOutcome } from "./previewSession.mjs";
+import type { ExecEvent } from "../../lib/codeworld/interpreter.mjs";
 
 interface TaskBoardProps {
   tasks: CwTask[];
@@ -24,7 +24,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
   const [codeByName, setCodeByName] = useState<Record<string, string>>({});
   const code = codeByName[task?.id ?? ""] ?? task?.starter ?? "";
   const [caseIndex, setCaseIndex] = useState(0);
-  const [caseVars, setCaseVars] = useState<Record<string, string>>({});
+  const [caseOverrides, setCaseOverrides] = useState<Record<string, string>>({});
   const [sessionState, setSessionState] = useState({
     applied: 0,
     total: 0,
@@ -36,6 +36,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
     error: null as { message?: string; line?: number } | null,
   });
   const [trace, setTrace] = useState(EMPTY_TRACE);
+  const [recentEvents, setRecentEvents] = useState<ExecEvent[]>([]);
   const [previewPose, setPreviewPose] = useState<PetPose>("idle");
   const [previewNote, setPreviewNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -46,19 +47,12 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
   const publicCases = task?.cases ?? [];
   const activeCase = publicCases[Math.min(caseIndex, Math.max(0, publicCases.length - 1))];
 
-  useEffect(() => {
-    setCaseIndex(0);
-    setView(null);
-  }, [taskId]);
-
-  useEffect(() => {
-    const vars: Record<string, string> = {};
-    for (const [k, v] of Object.entries(activeCase?.inputs?.vars ?? {})) vars[k] = String(v);
-    setCaseVars(vars);
-  }, [taskId, caseIndex]);
+  const caseVars = Object.fromEntries(Object.entries(activeCase?.inputs?.vars ?? {})
+    .map(([key, value]) => [key, caseOverrides[key] ?? String(value)]));
 
   // Worker：动态创建，组件卸载必须 terminate（Worker 内同步执行，取消只能靠 terminate）。
-  const session = useMemo(() => {
+  const [speed, setSpeed] = useState(SPEEDS[1].ms);
+  useEffect(() => {
     const s = new PreviewSession({
       createWorker: () =>
         new Worker(new URL("./preview.worker.ts", import.meta.url), { type: "module" }),
@@ -74,6 +68,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
           error: state.error ?? null,
         });
         setTrace(buildTrace(s.events, s.cursor));
+        setRecentEvents(s.events.slice(Math.max(0, s.cursor - 12), s.cursor));
       },
       onAction: (event, speedMs) => {
         const fx = (ACTION_FX[event.action ?? ""] ?? "idle") as PetPose;
@@ -84,37 +79,34 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
       onError: (err) => setPreviewNote(err.message ?? "预览消息不正确"),
     });
     sessionRef.current = s;
-    return s;
+    return () => {
+      s.dispose();
+      sessionRef.current = null;
+      if (fxTimer.current !== null) window.clearTimeout(fxTimer.current);
+    };
   }, []);
 
-  useEffect(
-    () => () => {
-      session.dispose();
-      if (sessionRef.current === session) sessionRef.current = null;
-      if (fxTimer.current !== null) window.clearTimeout(fxTimer.current);
-    },
-    [session],
-  );
-
-  const inputs = useMemo(() => {
-    const vars: Record<string, number> = {};
-    for (const [k, v] of Object.entries(caseVars)) {
-      const n = Number(v);
-      if (Number.isInteger(n)) vars[k] = n;
-    }
-    return { vars, actions: activeCase?.inputs?.actions ?? [] };
-  }, [caseVars, activeCase]);
-
   async function runPreview() {
-    if (!task) return;
+    const session = sessionRef.current;
+    if (!task || !session) return;
     setPreviewNote("");
     setPreviewPose("idle");
-    const result = await session.load(code, inputs, limits);
+    const vars: Record<string, number> = {};
+    for (const [key, value] of Object.entries(caseVars)) {
+      const n = Number(value);
+      if (!value.trim() || !Number.isInteger(n) || n < -2147483648 || n > 2147483647) {
+        setPreviewNote(`${key} 需要填写 int 范围内的整数。`);
+        return;
+      }
+      vars[key] = n;
+    }
+    const result = await session.load(code, { vars, actions: activeCase?.inputs?.actions ?? [] }, limits);
+    if (sessionRef.current !== session) return;
     if (result.status === "cancelled") {
       setPreviewNote("预览已取消（Worker 已终止）。");
       return;
     }
-    if (!result.ok) {
+    if (result.status === "rejected" || !result.ok) {
       const e = result.error;
       setPreviewNote(
         e ? `${e.message}${e.line ? `（第 ${e.line} 行）` : ""}` : "预览没有正常结束。",
@@ -182,7 +174,18 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
             <button
               type="button"
               className={`cw-taskitem ${t.id === task.id ? "active" : ""}`}
-              onClick={() => setTaskId(t.id)}
+              disabled={submitting || sessionState.busy}
+              onClick={() => {
+                if (t.id === task.id) return;
+                sessionRef.current?.clear();
+                setTaskId(t.id);
+                setCaseIndex(0);
+                setCaseOverrides({});
+                setView(null);
+                setPreviewNote("");
+                if (fxTimer.current !== null) window.clearTimeout(fxTimer.current);
+                setPreviewPose("idle");
+              }}
             >
               <span className="cw-taskno">{String(t.order).padStart(2, "0")}</span>
               <span className="cw-tasktitle">
@@ -226,6 +229,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
             <h4>代码</h4>
             <textarea
               className="cw-code"
+              aria-label="教学代码"
               spellCheck={false}
               value={code}
               rows={14}
@@ -277,7 +281,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
                 type="button"
                 className="cw-btn"
                 disabled={!hasEvents || trace.applied >= trace.total}
-                onClick={() => session.step()}
+                onClick={() => sessionRef.current?.step()}
               >
                 单步
               </button>
@@ -285,7 +289,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
                 type="button"
                 className="cw-btn"
                 disabled={!hasEvents || sessionState.running}
-                onClick={() => session.auto()}
+                onClick={() => sessionRef.current?.auto()}
               >
                 自动
               </button>
@@ -293,7 +297,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
                 type="button"
                 className="cw-btn"
                 disabled={!sessionState.running}
-                onClick={() => session.pause()}
+                onClick={() => sessionRef.current?.pause()}
               >
                 暂停
               </button>
@@ -301,7 +305,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
                 type="button"
                 className="cw-btn"
                 disabled={!hasEvents || sessionState.running || trace.applied >= trace.total}
-                onClick={() => session.auto()}
+                onClick={() => sessionRef.current?.auto()}
               >
                 继续
               </button>
@@ -310,7 +314,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
                 className="cw-btn"
                 disabled={!hasEvents}
                 onClick={() => {
-                  session.reset();
+                  sessionRef.current?.reset();
                   setPreviewPose("idle");
                 }}
               >
@@ -320,7 +324,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
                 type="button"
                 className="cw-btn"
                 disabled={!hasEvents}
-                onClick={() => session.finish()}
+                onClick={() => sessionRef.current?.finish()}
               >
                 跑完
               </button>
@@ -328,8 +332,12 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
             <label className="cw-speed">
               速度
               <select
-                value={String(session.speedMs)}
-                onChange={(e) => session.setSpeed(Number(e.target.value))}
+                value={String(speed)}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setSpeed(next);
+                  sessionRef.current?.setSpeed(next);
+                }}
               >
                 {SPEEDS.map((s) => (
                   <option key={s.id} value={s.ms}>
@@ -390,7 +398,10 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
                   key={c.name}
                   type="button"
                   className={`cw-btn ${i === caseIndex ? "cw-btn-on" : ""}`}
-                  onClick={() => setCaseIndex(i)}
+                  onClick={() => {
+                    setCaseIndex(i);
+                    setCaseOverrides({});
+                  }}
                 >
                   {c.name}
                 </button>
@@ -406,7 +417,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
                   <input
                     value={v}
                     inputMode="numeric"
-                    onChange={(e) => setCaseVars((c) => ({ ...c, [k]: e.target.value }))}
+                    onChange={(e) => setCaseOverrides((c) => ({ ...c, [k]: e.target.value }))}
                   />
                 </label>
               ))}
@@ -438,9 +449,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
             </pre>
             <h4>事件流</h4>
             <ol className="cw-events">
-              {session.events
-                .slice(Math.max(0, trace.applied - 12), trace.applied)
-                .map((e) => (
+              {recentEvents.map((e) => (
                   <li key={e.seq} style={{ paddingLeft: `${e.depth * 10}px` }}>
                     <span className="cw-etype">{e.type}</span>
                     <span className="muted">

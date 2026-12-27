@@ -18,7 +18,8 @@ export type PreviewFx =
 
 export type PreviewOutcome =
   | ExecResult
-  | { status: 'cancelled'; events: ExecEvent[]; error: null };
+  | { status: 'cancelled'; events: ExecEvent[]; error: null }
+  | { status: 'rejected'; events: ExecEvent[]; error: { message: string; line: number } };
 
 export interface SpeedOption {
   id: string;
@@ -105,6 +106,7 @@ export declare class PreviewSession {
   finish(): void;
   setSpeed(ms: number): void;
   cancelRun(): void;
+  clear(): void;
   dispose(): void;
   trace(): Trace;
 }

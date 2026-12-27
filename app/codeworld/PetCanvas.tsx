@@ -46,7 +46,9 @@ export function PetCanvas({
 }: PetCanvasProps) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const look = useRef({ species, stage, pose, facing, house, showRoom });
-  look.current = { species, stage, pose, facing, house, showRoom };
+  useEffect(() => {
+    look.current = { species, stage, pose, facing, house, showRoom };
+  }, [species, stage, pose, facing, house, showRoom]);
   const [hidden, setHidden] = useState(false);
   const size = stageSize(width);
   const frozen = hidden || paused;
@@ -112,7 +114,6 @@ export function PetCanvas({
         ref={canvas}
         className="cw-canvas"
         style={{ width: size.w, height: size.h }}
-        role="img"
         aria-label={`${label}，当前状态 ${pose}${frozen ? "（动画已暂停）" : ""}`}
       />
       <p className="cw-stage-note muted">

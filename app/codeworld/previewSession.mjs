@@ -120,7 +120,14 @@ export class PreviewSession {
   ensureWorker() {
     if (this.worker || this.disposed) return this.worker;
     const worker = this.createWorker();
-    worker.addEventListener('message', (event) => this.onMessage(event.data));
+    worker.addEventListener('message', (event) => {
+      if (this.worker === worker) this.onMessage(event.data);
+    });
+    const failed = () => {
+      if (this.worker === worker) this.rejectWorker('预览 Worker 无法运行，请重新预览。');
+    };
+    worker.addEventListener('error', failed);
+    worker.addEventListener('messageerror', failed);
     this.worker = worker;
     return worker;
   }
@@ -164,13 +171,19 @@ export class PreviewSession {
     });
   }
 
+  rejectWorker(message) {
+    const error = { code: 'worker', message, line: 0, column: 0 };
+    for (const resolve of this.pending.values()) resolve({ status: 'rejected', events: [], error });
+    this.pending.clear();
+    this.cancelRun();
+    this.onError(error);
+  }
+
   /** 跑一次解释器，拿到全部事件（游标复位到 0）。 */
   load(source, inputs, limits) {
     if (this.disposed) return Promise.resolve({ status: 'cancelled', events: [], error: null });
     this.stopTimer();
     this.running = false;
-    const worker = this.ensureWorker();
-    if (!worker) return Promise.resolve({ status: 'cancelled', events: [], error: null });
     const id = `cw${++this.msgId}`;
     this.busy = true;
     this.events = [];
@@ -179,7 +192,11 @@ export class PreviewSession {
     this.emit();
     return new Promise((resolve) => {
       this.pending.set(id, resolve);
-      worker.postMessage({ type: 'preview', id, source, inputs, limits });
+      try {
+        this.ensureWorker().postMessage({ type: 'preview', id, source, inputs, limits });
+      } catch {
+        this.rejectWorker('无法启动预览 Worker，请重新预览。');
+      }
     });
   }
 
@@ -270,6 +287,13 @@ export class PreviewSession {
     this.pending.clear();
     this.busy = false;
     this.emit();
+  }
+
+  clear() {
+    this.events = [];
+    this.result = null;
+    this.cursor = 0;
+    this.cancelRun();
   }
 
   /** React 卸载时调用：清定时器 + 终止 Worker + 不再回调。 */

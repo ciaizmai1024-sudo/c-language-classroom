@@ -23,7 +23,7 @@ export function CodeWorldApp({ user }: CodeWorldAppProps) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [fx, setFx] = useState<{ pose: PetPose; at: number } | null>(null);
+  const [fx, setFx] = useState<PetPose | null>(null);
   const [mode, setMode] = useState<"fps30" | "static">("fps30");
   const [paused, setPaused] = useState(false);
   const [name, setName] = useState("");
@@ -47,15 +47,16 @@ export function CodeWorldApp({ user }: CodeWorldAppProps) {
   }, []);
 
   useEffect(() => {
-    void load();
+    const initialLoad = window.setTimeout(() => void load(), 0);
     return () => {
+      window.clearTimeout(initialLoad);
       if (fxTimer.current !== null) window.clearTimeout(fxTimer.current);
     };
   }, [load]);
 
   function showFx(action: string) {
     const pose = fxAfterAction(action) as PetPose;
-    setFx({ pose, at: Date.now() });
+    setFx(pose);
     if (fxTimer.current !== null) window.clearTimeout(fxTimer.current);
     fxTimer.current = window.setTimeout(() => setFx(null), PET_FX_MS);
   }
@@ -86,7 +87,7 @@ export function CodeWorldApp({ user }: CodeWorldAppProps) {
     );
 
   const isTeacher = user.role === "teacher";
-  const pose: PetPose = fx && Date.now() - fx.at < PET_FX_MS + 400 ? fx.pose : poseForSave(save, null);
+  const pose: PetPose = fx ?? poseForSave(save, null);
 
   return (
     <section className="cw-panel">
@@ -156,9 +157,7 @@ export function CodeWorldApp({ user }: CodeWorldAppProps) {
         </p>
       )}
       {notice && (
-        <p className="notice banner" role="status">
-          {notice}
-        </p>
+        <output className="notice banner">{notice}</output>
       )}
 
       {!config.enabled && (

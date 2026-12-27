@@ -333,7 +333,15 @@ test('事件契约：offset/end 能还原源码片段，line/depth 连续，快�
   );
 });
 
-test('限制：源代码、语句、嵌套、输出、printf 次数、步数、事件与墙钟都有硬上限', () => {
+test('执行墙钟超过上限会停止，不依赖测试机器速度', (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => (now += 10));
+  const slow = runProgram('feed();'.repeat(400), { limits: { maxWallClockMs: 1 } });
+  assert.equal(slow.status, 'limit');
+  assert.match(slow.error.message, /执行超时/);
+});
+
+test('限制：源代码、语句、嵌套、输出、printf 次数、步数与事件都有硬上限', () => {
   const tooLong = runProgram('a'.repeat(DEFAULT_LIMITS.maxSourceChars + 1));
   assert.equal(tooLong.status, 'limit');
   assert.match(tooLong.error.message, /源代码过长/);
@@ -372,12 +380,6 @@ test('限制：源代码、语句、嵌套、输出、printf 次数、步数、�
   assert.equal(tooManyEvents.status, 'limit');
   assert.match(tooManyEvents.error.message, /事件数量过多/);
   assert.ok(tooManyEvents.events.length <= 31);
-
-  const slow = runProgram('feed();'.repeat(400), {
-    limits: { maxWallClockMs: 0.0001 },
-  });
-  assert.equal(slow.status, 'limit');
-  assert.match(slow.error.message, /执行超时/);
 
   const deepExpr = runProgram(`int a = ${'('.repeat(40)}1${')'.repeat(40)};`);
   assert.equal(deepExpr.status, 'limit');

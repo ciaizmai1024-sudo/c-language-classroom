@@ -94,9 +94,8 @@ npm run cw:admin -- up                                    # 手工补做迁移
 
 ## 7. 奖励怎么发、防重复
 
-- 流水表 `codeworld_reward_log(key PRIMARY KEY, kind, ref, ...)`，`key = kind:ref`；
-  `INSERT ... ON CONFLICT(key) DO NOTHING`，`changes=0` 就不再发第二份（另有 `(user_id,created)` 索引便于审计）。
-- CodeWorld 正式任务：`key = task:<taskId>` → 只有第一次通过发奖；重复提交、重复通过都不再发。
+- 流水表 `codeworld_reward_log(key PRIMARY KEY, kind, ref, ...)` 使用 `INSERT ... ON CONFLICT(key) DO NOTHING`，`changes=0` 就不再发第二份（另有 `(user_id,created)` 索引便于审计）。
+- CodeWorld 正式任务：键由 `task:` 加 `[userId, taskId]` 的 JSON 序列化组成，每位学生首次通过各发一次。旧键 `task:<taskId>` 只对该流水原属学生有效，不会阻止其他学生领同一道题的奖；该逻辑兼容旧库，无需迁移，不会为旧记录自动补发。
   金币按房屋倍率放大（nest 1.0 / cabin 1.15 / treehouse 1.3），倍率由服务端算，客户端传的数字不算数。
 - `/api/practice` 联动：GET 发票（现有逻辑不变，一次有效票）；POST 把
   **读票 → 原子消费（`DELETE ... changes=0` 就 409）→ 写 attempts → 记错题 → 发练习奖励** 全放进同一个同步事务，
