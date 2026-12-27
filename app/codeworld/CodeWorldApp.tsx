@@ -305,6 +305,14 @@ function PetRoom({
   onMode: (m: "fps30" | "static") => void;
   onPause: () => void;
 }) {
+  const nextSleep = save?.sleepAvailableAt ?? 0;
+  const [unlockedThrough, setUnlockedThrough] = useState(0);
+  const sleepCooling = nextSleep > unlockedThrough;
+  useEffect(() => {
+    if (!sleepCooling) return;
+    const timer = window.setTimeout(() => setUnlockedThrough(nextSleep), Math.max(0, nextSleep - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [nextSleep, sleepCooling]);
   if (!save)
     return (
       <div className="cw-eggs">
@@ -453,8 +461,10 @@ function PetRoom({
       <section className="cw-actionscol">
         <h4>日常动作（服务端算账）</h4>
         <p className="muted">
-          道具会随动作消耗；条件不够时服务端会用中文告诉你为什么不能做。这里没有假按钮：
-          每个按钮都对应一次真实请求。
+          睡觉从上次成功入睡起，每 24 小时只能用一次；可以随时唤醒，但唤醒不会重置冷却。
+          {sleepCooling && (
+            <strong>{` 下次可睡：${new Date(nextSleep).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（北京时间）。`}</strong>
+          )}
         </p>
         <div className="cw-actiongrid">
           {config.actions.map((a) => (
@@ -462,10 +472,10 @@ function PetRoom({
               key={a.id}
               type="button"
               className="cw-btn"
-              disabled={busy || !config.enabled}
+              disabled={busy || !config.enabled || (a.id === "sleep" && (sleepCooling || save.state === "sleeping"))}
               onClick={() => onAct(a.id)}
             >
-              {a.name}
+              {a.name}{a.id === "sleep" && sleepCooling ? "（冷却中）" : ""}
               <small>
                 {a.item ? `消耗 ${a.item}` : "无消耗"}
                 {Object.entries(a.needs).length

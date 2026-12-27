@@ -37,7 +37,7 @@
 | GET `save` | 学生 | 读存档（只刷新 `last_seen`，不改属性） |
 | POST `save/egg` `{species}` | 学生 | 领蛋（三种宠物之一），一人一只 |
 | POST `save/hatch` `{name}` | 学生 | 孵化起名，一次性发新手包（金币+道具），`hatch:<userId>` 幂等 |
-| POST `pet/act` `{action}` | 学生 | feed/snack/play/train/sleep/wake，服务端算属性变化与道具消耗 |
+| POST `pet/act` `{action}` | 学生 | feed/snack/play/train/sleep/wake，服务端算属性与道具；成功入睡后滚动 24 小时内再次入睡返回 409 |
 | POST `pet/evolve` | 学生 | 阶段 1→2→3，要等级 + 金币，扣金币 |
 | POST `shop/buy` `{item,qty}` | 学生 | 1~20 个，金币不足直接挡 |
 | POST `house/buy` `{house}` | 学生 | 换房屋（影响任务/练习金币倍率） |
@@ -68,7 +68,8 @@
   测试直接证明：把 `last_seen` 改到 30 天前，读两次存档属性完全不变。
 - 道具只在动作时消耗（喂食吃 `food`，玩耍可能顺带用 `ball`，训练用 `whistle`，睡觉用 `blanket`），
   数量不足会被挡下并给出中文提示；库存 `qty >= 0` 有 CHECK。
-- 学生代码里的 `feed()/play()` 只是**判题事件**，不改宠物状态；真实状态变化只走 `/api/codeworld/pet/act`。
+- 睡觉冷却使用现有动作日志的最后一次成功 `sleep` 记录，在同一事务内检查和写入，无需迁移。冷却从入睡起计 24 小时，唤醒不重置。读取存档的 `sleepAvailableAt` 是冷却结束时刻（毫秒），当前没有冷却则为 `null`。
+- 学生代码里的 `feed()/play()/sleep()` 只是**判题事件**，不改宠物状态；真实状态变化只走 `/api/codeworld/pet/act`。
   这样避免"客户端算一遍、判题再算一遍"分叉（第 1 段文档已经这样约定，本段实现照做）。
 
 ## 6. 迁移、备份、回滚

@@ -155,6 +155,20 @@ function inventory(userId) {
   return out;
 }
 
+const SLEEP_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const sleepTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "medium",
+});
+
+function sleepAvailableAt(userId, now) {
+  const last = get(
+    `SELECT created FROM codeworld_action_log
+     WHERE user_id=? AND action='sleep' AND created>? ORDER BY created DESC LIMIT 1`,
+    userId, now - SLEEP_COOLDOWN_MS,
+  );
+  return last ? last.created + SLEEP_COOLDOWN_MS : null;
+}
+
 export function publicSave(userId) {
   const s = saveRow(userId);
   if (!s) return null;
@@ -170,6 +184,7 @@ export function publicSave(userId) {
     hatched: !!s.hatched,
     petName: s.pet_name,
     state: s.state,
+    sleepAvailableAt: sleepAvailableAt(userId, Date.now()),
     hunger: s.hunger,
     mood: s.mood,
     energy: s.energy,
@@ -331,16 +346,20 @@ function grantReward({ userId, kind, ref, coins, xp, now, house }) {
 
 export function petAct(user, action) {
   requireOpen(user);
-  if (!PET_ACTIONS[action]) fail(400, "没有这个动作。");
+  if (!Object.hasOwn(PET_ACTIONS, action)) fail(400, "没有这个动作。");
   return tx(() => {
     const s = saveRow(user.id);
     if (!s) fail(409, "先去领一颗蛋。");
     if (!s.hatched) fail(409, "蛋还没孵化，先给它起名字。");
+    const now = Date.now();
+    if (action === "sleep") {
+      const next = sleepAvailableAt(user.id, now);
+      if (next !== null) fail(409, `每 24 小时只能睡一次，下次可睡：${sleepTime.format(next)}（北京时间）。`);
+    }
     const items = inventoryRow(user.id);
     const blocked = actionBlocked(s, action, items);
     if (blocked) fail(400, blocked);
     const { delta, xp, usedItem } = actionDelta(s.species, action, items);
-    const now = Date.now();
     const next = {
       hunger: clampStat(s.hunger + delta.hunger),
       mood: clampStat(s.mood + delta.mood),
