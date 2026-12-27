@@ -71,6 +71,7 @@ export interface CwSave {
   hatched: boolean;
   petName: string;
   state: "awake" | "sleeping";
+  sleepAvailableAt: number | null;
   hunger: number;
   mood: number;
   energy: number;

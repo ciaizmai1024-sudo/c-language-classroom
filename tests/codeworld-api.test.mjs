@@ -206,12 +206,28 @@ test("动作是服务端算的：喂食消耗库存、睡觉挡住别的动作�
   const played = await ok("/api/codeworld/pet/act", "POST", { action: "play" }, "cw_a");
   assert.ok(played.save.energy < fed.save.energy);
   assert.ok(played.save.xp > played.save.xp - played.xpGained);
-  const slept = await ok("/api/codeworld/pet/act", "POST", { action: "sleep" }, "cw_a");
+  const sleepResults = await Promise.all(Array.from({ length: 3 }, () =>
+    api("/api/codeworld/pet/act", "POST", { action: "sleep" }, "cw_a"),
+  ));
+  const successes = sleepResults.filter(([status]) => status === 200);
+  assert.equal(successes.length, 1);
+  assert.equal(sleepResults.filter(([status]) => status === 409).length, 2);
+  const slept = successes[0][1];
   assert.equal(slept.save.state, "sleeping");
+  const [entry] = rows("SELECT created FROM codeworld_action_log WHERE user_id='cw_a' AND action='sleep'");
+  assert.equal(slept.save.sleepAvailableAt, entry.created + 86_400_000);
   const [blocked] = await api("/api/codeworld/pet/act", "POST", { action: "train" }, "cw_a");
   assert.equal(blocked, 400);
   const awake = await ok("/api/codeworld/pet/act", "POST", { action: "wake" }, "cw_a");
   assert.equal(awake.save.state, "awake");
+  assert.equal(awake.save.sleepAvailableAt, slept.save.sleepAvailableAt);
+  const [cooldown, rejected] = await api("/api/codeworld/pet/act", "POST", { action: "sleep" }, "cw_a");
+  assert.equal(cooldown, 409);
+  assert.match(rejected.error, /每 24 小时只能睡一次.*下次可睡/);
+  const fresh = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(fresh.sleepAvailableAt, slept.save.sleepAvailableAt);
+  assert.equal(fresh.energy, awake.save.energy);
+  assert.equal(rows("SELECT count(*) n FROM codeworld_action_log WHERE user_id='cw_a' AND action='sleep'")[0].n, 1);
   const [badAction] = await api("/api/codeworld/pet/act", "POST", { action: "dance" }, "cw_a");
   assert.equal(badAction, 400);
   // 把库存清零后再喂 → 应该被挡住（去商店买）
@@ -227,6 +243,26 @@ test("动作是服务端算的：喂食消耗库存、睡觉挡住别的动作�
     [then.hunger, then.mood, then.energy, then.coins, then.xp, then.stage],
   );
   assert.ok(now.lastSeen > then.lastSeen || now.lastSeen >= then.lastSeen);
+});
+
+test("睡觉按学生独立计时，24 小时到期才能重新入睡", async () => {
+  const actionPath = "/api/codeworld/pet/act";
+  const sleep = { action: "sleep" };
+  const b = await ok(actionPath, "POST", sleep, "cw_b");
+  assert.equal(b.save.state, "sleeping");
+  await ok(actionPath, "POST", { action: "wake" }, "cw_b");
+
+  const now = Date.now();
+  const update = "UPDATE codeworld_action_log SET created=? WHERE user_id='cw_a' AND action='sleep'";
+  sql(update, now - 86_400_000 + 60_000);
+  const [stillCooling] = await api(actionPath, "POST", sleep, "cw_a");
+  assert.equal(stillCooling, 409);
+  sql(update, now - 86_400_000);
+  const expired = await ok("/api/codeworld/save", "GET", undefined, "cw_a");
+  assert.equal(expired.save.sleepAvailableAt, null);
+  const a = await ok(actionPath, "POST", sleep, "cw_a");
+  assert.ok(a.save.sleepAvailableAt > now);
+  await ok(actionPath, "POST", { action: "wake" }, "cw_a");
 });
 
 test("商店与房屋：金币只在服务端扣，金币不足直接挡", async () => {

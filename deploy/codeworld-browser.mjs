@@ -57,6 +57,15 @@ try {
   await student.getByPlaceholder('宠物名字').fill('火花');
   await student.getByRole('button', { name: '孵化并起名' }).click();
   await student.getByText(/火花 出壳了/).waitFor();
+  await student.getByRole('button', { name: /^睡觉/ }).click();
+  const sleepCooling = student.getByRole('button', { name: /睡觉（冷却中）/ });
+  await sleepCooling.waitFor();
+  assert.equal(await sleepCooling.isDisabled(), true);
+  await student.getByText(/下次可睡：/).waitFor();
+  const woke = student.waitForResponse((r) => r.url().endsWith('/api/codeworld/pet/act'));
+  await student.getByRole('button', { name: /^唤醒/ }).click();
+  assert.equal((await (await woke).json()).save.state, 'awake');
+  assert.equal(await sleepCooling.isDisabled(), true);
   await student.getByRole('tab', { name: '任务', exact: true }).click();
   await student.getByRole('textbox', { name: '教学代码' }).fill('if (food < 3) feed();');
   const requests = [];
@@ -84,6 +93,7 @@ try {
   await student.reload();
   await student.getByRole('tab', { name: 'CodeWorld', exact: true }).click();
   await student.getByRole('heading', { name: /火花/ }).waitFor();
+  assert.equal(await sleepCooling.isDisabled(), true);
   const drawing = await student.evaluate(async () => {
     const ctx = document.querySelector('.cw-canvas').getContext('2d');
     const original = ctx.clearRect;
