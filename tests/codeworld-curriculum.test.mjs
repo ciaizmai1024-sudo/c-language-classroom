@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   GRADE_LIMITS,
+  SWITCH_TOPIC,
   TASKS,
   TASK_SET_VERSION,
   TASK_TOPIC,
@@ -13,18 +14,58 @@ import {
 import { LANGUAGE_TAG, gradeSubmission, verifyTaskTable } from "../lib/codeworld/grader.mjs";
 import { runProgram } from "../lib/codeworld/interpreter.mjs";
 
-test("任务表：20+ 个 if 任务、序号连续、多种任务形态", () => {
+test("任务表：20+ 个 if 任务 + switch/case 任务、序号连续、多种任务形态", () => {
   assert.deepEqual(validateTaskTable(), []);
-  assert.ok(TASKS.length >= 20, `任务太少：${TASKS.length}`);
+  assert.ok(TASKS.length >= 26, `任务太少：${TASKS.length}`);
+  const swTasks = TASKS.filter((t) => t.topic === SWITCH_TOPIC);
+  assert.ok(swTasks.length >= 6, `switch 任务太少：${swTasks.length}`);
   const kinds = new Set(TASKS.map((t) => t.kind));
   for (const k of ["observe", "predict", "edit", "blank", "compose", "free"])
     assert.ok(kinds.has(k), `缺任务形态 ${k}`);
   assert.ok(TASKS.reduce((n, t) => n + t.cases.length, 0) >= 60, "用例总数太少");
-  // 覆盖点：边界、==、else 排他、嵌套、作用域、短路、只读场景变量
+  // 覆盖点：边界、==、else 排他、嵌套、作用域、短路、只读场景变量、switch/case
   const text = TASKS.map((t) => t.skills.join(" ")).join(" ");
-  for (const skill of ["边界", "== ", "else 排他", "嵌套", "作用域", "短路", "只读场景变量"])
+  for (const skill of [
+    "边界",
+    "== ",
+    "else 排他",
+    "嵌套",
+    "作用域",
+    "短路",
+    "只读场景变量",
+    "switch / case",
+    "break 防贯穿",
+    "多 case 合并",
+    "整数除法",
+    "求余 %",
+  ])
     assert.ok(text.includes(skill), `技能覆盖缺少：${skill}`);
-  assert.ok(TASKS.every((t) => t.topic === TASK_TOPIC && t.language === LANGUAGE_TAG));
+  assert.ok(
+    TASKS.every(
+      (t) =>
+        (t.topic === TASK_TOPIC || t.topic === SWITCH_TOPIC) &&
+        t.language === LANGUAGE_TAG,
+    ),
+  );
+  // 题目说明应包含变量/知识点/动作指引，方便学生读懂
+  assert.ok(TASKS.every((t) => t.scenario.includes("【变量】") && t.scenario.includes("【知识点复习】")));
+});
+
+test("switch 任务必须使用 switch/case 语法（用 if 绕过会被判未通过）", () => {
+  const bypass = `int main(void) {
+    if (cmd == 1) feed();
+    else if (cmd == 2) play();
+    else if (cmd == 3) sleep();
+    else clean();
+    return 0;
+  }`;
+  const r = gradeSubmission("cw-sw-01", bypass);
+  assert.equal(r.passed, false);
+  assert.equal(r.reason, "missing-keywords");
+  assert.deepEqual(r.missingPieces, ["switch", "case"]);
+  // 注释或字符串里写 switch 也不算数
+  const fake = `// switch case\nint main(void) { if (cmd == 1) feed(); else if (cmd == 2) play(); else if (cmd == 3) sleep(); else clean(); printf("switch case"); return 0; }`;
+  assert.equal(gradeSubmission("cw-sw-01", fake).reason, "missing-keywords");
 });
 
 test("每个任务都有多个服务端用例，且至少有隐藏用例防背答案", () => {

@@ -1835,7 +1835,7 @@ export const server = http.createServer(async (req, res) => {
       }
       if (path === "/api/codeworld/tasks" && req.method === "GET")
         return json(res, { tasks: codeworld.listTasks(user) });
-      if (/^\/api\/codeworld\/tasks\/cw-if-\d{2}$/.test(path) && req.method === "GET")
+      if (/^\/api\/codeworld\/tasks\/cw-(?:if|sw)-\d{2}$/.test(path) && req.method === "GET")
         return json(res, { task: codeworld.getTask(user, path.split("/").pop()) });
       if (path === "/api/codeworld/tasks/submit" && req.method === "POST") {
         const d = await body(req);

@@ -235,6 +235,82 @@ test('白名单动作：arity 固定，未知函数与 scanf 被静态拒绝', (
   assert.match(scan.error.message, /scanf/);
 });
 
+test('switch / case / default / break：匹配、贯穿、合并、负数常量、default 在前与嵌套', () => {
+  const basic = (v) =>
+    runProgram(
+      `switch (x) {
+        case 1: feed(); break;
+        case 2:
+        case 3: play(); break;
+        case -1: sleep(); break;
+        default: clean(); break;
+      }`,
+      { inputs: { vars: { x: v } } },
+    );
+  assert.deepEqual(actionsOf(basic(1)), ['feed()']);
+  assert.deepEqual(actionsOf(basic(2)), ['play()']);
+  assert.deepEqual(actionsOf(basic(3)), ['play()']);
+  assert.deepEqual(actionsOf(basic(-1)), ['sleep()']);
+  assert.deepEqual(actionsOf(basic(9)), ['clean()']);
+  assert.equal(evOf(basic(1), 'condition')[0].result, 'case 1');
+  assert.ok(evOf(basic(1), 'skip').length >= 1, '未命中的分支应发 skip');
+
+  // 贯穿（fall-through）：没有 break 会继续往下执行后续 case
+  const fall = runProgram(
+    'switch (x) { case 1: printf("A"); case 2: printf("B"); break; default: printf("C"); }',
+    { inputs: { vars: { x: 1 } } },
+  );
+  assert.equal(fall.status, 'ok');
+  assert.equal(fall.output, 'AB');
+
+  // default 放在前面时，仍先匹配所有 case，都不匹配才走 default（且可贯穿）
+  const defFirst = (v) =>
+    runProgram(
+      'switch (x) { default: printf("D"); case 1: printf("1"); break; case 2: printf("2"); break; }',
+      { inputs: { vars: { x: v } } },
+    );
+  assert.equal(defFirst(1).output, '1');
+  assert.equal(defFirst(2).output, '2');
+  assert.equal(defFirst(9).output, 'D1');
+
+  // 嵌套 switch：内层 break 不退出外层 switch；if 内 break 退出当前 switch
+  const nested = runProgram(
+    `switch (a) {
+      case 1:
+        switch (b) {
+          case 10: if (a == 1) break; walk(1);
+          default: play(); break;
+        }
+        cheer();
+        break;
+      default: clean();
+    }`,
+    { inputs: { vars: { a: 1, b: 10 } } },
+  );
+  assert.equal(nested.status, 'ok');
+  assert.deepEqual(actionsOf(nested), ['cheer()']);
+
+  // switch 内的 return 结束整段程序；空 switch 合法；无 default 不匹配时不做动作
+  const ret = runProgram(
+    'switch (x) { case 1: feed(); return 0; default: break; } cheer();',
+    { inputs: { vars: { x: 1 } } },
+  );
+  assert.deepEqual(actionsOf(ret), ['feed()']);
+  const noMatch = runProgram('switch (x) { case 1: feed(); break; }', {
+    inputs: { vars: { x: 2 } },
+  });
+  assert.equal(noMatch.status, 'ok');
+  assert.deepEqual(actionsOf(noMatch), []);
+  assert.equal(runProgram('switch (1) { }').status, 'ok');
+  // case 内用 { } 包裹声明变量合法
+  const scopedCase = runProgram(
+    'switch (x) { case 1: { int v = 5; printf("%d", v); } break; }',
+    { inputs: { vars: { x: 1 } } },
+  );
+  assert.equal(scopedCase.status, 'ok');
+  assert.equal(scopedCase.output, '5');
+});
+
 test('task inputs：场景变量只读可参与判断，非法 inputs 被拒绝', () => {
   const r = runProgram(
     'if (food > 0) { feed(); } else { cheer(); } printf("%d", food);',
@@ -299,8 +375,14 @@ test('静态拒绝包含未执行分支里的语法', () => {
     ['int a = 1; a + 1;', /不能只写变量名/],
     ['int a = 1 a;', /需要/],
     ['int a = 1; while (a > 0) { a = a - 1; }', /暂不支持 while 循环/],
-    ['int a = 1; switch (a) { }', /暂不支持 switch/],
-    ['int a = 1; break;', /暂不支持 break/],
+    ['int a = 1; break;', /break 只能写在 switch/],
+    ['case 1: feed();', /case \/ default 必须写在 switch/],
+    ['int a = 1; switch (a) { case a: feed(); }', /case 后面必须是整数常量/],
+    ['int a = 1; switch (a) { case 1: feed(); case 1: play(); }', /重复的 case 常量 1/],
+    ['int a = 1; switch (a) { default: feed(); default: play(); }', /只能有一个 default/],
+    ['int a = 1; switch (a) { feed(); case 1: play(); }', /要先写 case 常量: 或 default:/],
+    ['int a = 1; switch (a) { case 1: int x = 1; break; }', /用 \{ \} 包起来/],
+    ['int a = 1; switch (a) { case 1 feed(); }', /冒号 :/],
     ['int a[2];', /无法识别的字符 "\["/],
     ['int a = 1; a += 1;', /写法不完整/],
     ['int a = 01.5;', /只支持整数常量/],
