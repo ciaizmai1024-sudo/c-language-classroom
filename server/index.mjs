@@ -1517,6 +1517,50 @@ export const server = http.createServer(async (req, res) => {
           ),
         });
       }
+      if (path === "/api/teacher/students" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(
+          res,
+          all(
+            `SELECT u.id,u.name,u.class,
+               (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires>?) sessions
+             FROM users u WHERE u.role='student' ORDER BY u.class, u.id`,
+            Date.now(),
+          ),
+        );
+      }
+      if (
+        path === "/api/teacher/students/reset-password" &&
+        req.method === "POST"
+      ) {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        limited(`reset-pw:${user.id}`, 60, 60000);
+        const d = await body(req);
+        const sid = str(d.id, 32).trim();
+        if (!sid || !/^[A-Za-z0-9_-]{2,32}$/.test(sid))
+          throw error(400, "学号格式不正确。");
+        const target = get(
+          "SELECT id,name,class,role FROM users WHERE id=?",
+          sid,
+        );
+        if (!target || target.role !== "student")
+          throw error(404, "未找到该学生账号。");
+        const hashed = await passwordHash("1234567890");
+        const revoked = codeworld.tx(() => {
+          run("UPDATE users SET password=? WHERE id=? AND role='student'", hashed, target.id);
+          return run("DELETE FROM sessions WHERE user_id=?", target.id).changes;
+        });
+        limits.delete(`login:${target.id}`);
+        logLine(
+          `教师重置密码 ${user.id} -> ${target.id} ${target.name}（撤销 ${revoked} 个会话）`,
+        );
+        return json(res, {
+          ok: true,
+          id: target.id,
+          name: target.name,
+          revoked,
+        });
+      }
       if (path === "/api/teacher/run-logs" && req.method === "GET") {
         if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
         const who = url.searchParams.get("user");

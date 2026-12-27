@@ -1381,3 +1381,137 @@ test("成绩分析：Excel 导入、进退步与名次对比、AI 单人与全�
   const [, tb3] = await data("/api/teacher/exams", "GET", undefined, teacher);
   assert.equal(tb3.exams.length, 1);
 });
+
+test("管理学生：教师查看学生列表并重置学生密码为 1234567890（撤销旧会话）", async () => {
+  await account("student_reset", "student");
+  const s1 = await login("student_reset");
+  const s2 = await login("student_reset");
+  // 未登录和学生账号不能访问管理接口
+  assert.equal((await call("/api/teacher/students", "GET")).status, 401);
+  assert.equal((await call("/api/teacher/students", "GET", undefined, s1)).status, 403);
+  assert.equal(
+    (
+      await call(
+        "/api/teacher/students/reset-password",
+        "POST",
+        { id: "student_reset" },
+        s1,
+      )
+    ).status,
+    403,
+  );
+  // 缺少 CSRF 头会被拦截
+  assert.equal(
+    (
+      await fetch(base + "/api/teacher/students/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: teacher },
+        body: JSON.stringify({ id: "student_reset" }),
+      })
+    ).status,
+    403,
+  );
+  // 列表仅含学生，不含教师与密码字段，且准确统计活跃会话
+  const [listStatus, students] = await data(
+    "/api/teacher/students",
+    "GET",
+    undefined,
+    teacher,
+  );
+  assert.equal(listStatus, 200);
+  assert.ok(!students.some((u) => u.id === "teacher"));
+  assert.ok(students.every((u) => !("password" in u)));
+  const row = students.find((u) => u.id === "student_reset");
+  assert.ok(row);
+  assert.equal(row.sessions, 2);
+  // 不能重置教师账号、非法学号或不存在学号
+  assert.equal(
+    (
+      await call(
+        "/api/teacher/students/reset-password",
+        "POST",
+        { id: "teacher" },
+        teacher,
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await call(
+        "/api/teacher/students/reset-password",
+        "POST",
+        { id: "missing_student" },
+        teacher,
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await call(
+        "/api/teacher/students/reset-password",
+        "POST",
+        { id: "bad id!" },
+        teacher,
+      )
+    ).status,
+    400,
+  );
+  // 连续尝试触发该学号登录限流后，教师重置密码应同步解除冷却，学生可立即用新密码登录
+  assert.equal(
+    (
+      await call("/api/login", "POST", {
+        id: "student_reset",
+        password: "wrong-password",
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await call("/api/login", "POST", {
+        id: "student_reset",
+        password: "wrong-password",
+      })
+    ).status,
+    429,
+  );
+  // 执行重置：撤销全部旧会话、解除登录冷却，原密码失效，1234567890 可立即登录
+  const [resetStatus, resetBody] = await data(
+    "/api/teacher/students/reset-password",
+    "POST",
+    { id: "student_reset" },
+    teacher,
+  );
+  assert.equal(resetStatus, 200);
+  assert.equal(resetBody.ok, true);
+  assert.equal(resetBody.id, "student_reset");
+  assert.equal(resetBody.revoked, 2);
+  assert.equal((await call("/api/me", "GET", undefined, s1)).status, 401);
+  assert.equal((await call("/api/me", "GET", undefined, s2)).status, 401);
+  const [, afterReset] = await data(
+    "/api/teacher/students",
+    "GET",
+    undefined,
+    teacher,
+  );
+  assert.equal(
+    afterReset.find((u) => u.id === "student_reset").sessions,
+    0,
+  );
+  assert.equal(
+    (
+      await call("/api/login", "POST", {
+        id: "student_reset",
+        password,
+      })
+    ).status,
+    401,
+  );
+  const relogin = await call("/api/login", "POST", {
+    id: "student_reset",
+    password: "1234567890",
+  });
+  assert.equal(relogin.status, 200);
+});
