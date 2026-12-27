@@ -162,6 +162,23 @@ test('块作用域：内层声明出块后不可见；同名重复声明被静�
   assert.equal(scoped.output, '21');
 });
 
+test('main 前可以声明内置 feed；声明本身不会触发动作', () => {
+  const source = 'void feed(void);\nint main(void) { if (food < 3) feed(); return 0; }';
+  for (const [food, expected] of [[2, ['feed']], [3, []]]) {
+    const result = runProgram(source, { inputs: { vars: { food } } });
+    assert.equal(result.status, 'ok');
+    const actions = evOf(result, 'action');
+    assert.deepEqual(actions.map((event) => event.action), expected);
+    assert.ok(actions.every((event) => event.line === 2));
+  }
+  for (const invalid of [
+    'void feed(void) {} int main(void) {}',
+    'void feed(int amount); int main(void) {}',
+    'void play(void); int main(void) {}',
+    'void feed(void); feed();',
+  ]) assert.equal(runProgram(invalid).status, 'static');
+});
+
 test('可选 int main(void) 壳：return 结束执行，之后的动作不再发生', () => {
   const withShell = runProgram(
     'int main(void) { int a = 1; if (a > 0) { return 0; } walk(1); return 1; }',

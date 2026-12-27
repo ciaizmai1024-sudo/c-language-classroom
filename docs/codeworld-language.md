@@ -37,6 +37,7 @@ const result = runProgram(source, { inputs, limits }); // 永不抛异常，返�
 
 - 程序壳可选：`int main(void) { ... }`，或不写壳直接写语句序列（宿主按 main 体处理，末尾自动补 return）。
   一个程序只允许一个 `main`；`void main`、带参数、返回类型不是 `int`、自定义函数一律静态拒绝。
+- 「饿了才吃饭」模板在 `main` 前写 `void feed(void);`，这是可选的内置函数声明，不是函数定义，也不会喂食。实际喂食发生在 `main` 中执行 `feed();` 时。当前只接受这一条内置声明，不支持其他函数声明。
   `return;` / `return 0;` 结束整段执行，之后的语句不再执行（`main` 壳可选写 `return`）。
 - 变量：只允许 `int`，声明必须带初始值（`int a = 0;`，可用逗号继续声明）；赋值 `a = 表达式;`。
   没有 `scanf`（输入来自 task inputs），没有数组、指针、`char`、`float`、`+=`、`++`、取地址。
