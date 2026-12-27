@@ -106,7 +106,79 @@ export const MIGRATIONS = [
       'DROP TABLE IF EXISTS codeworld_class_access',
     ],
   },
+  {
+    version: 2,
+    name: 'codeworld-reward-energy-arena',
+    title: '奖励流水新增体力列，并扩展来源支持排位赛与晋级赛胜出',
+    up(db) {
+      const table = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='codeworld_reward_log'")
+        .get();
+      if (!table) return;
+      const cols = new Set(
+        db
+          .prepare('PRAGMA table_info(codeworld_reward_log)')
+          .all()
+          .map((c) => c.name),
+      );
+      const hasEnergy = cols.has('energy');
+      const hasArena = table.sql.includes("'arena'") && table.sql.includes("'promotion'");
+      if (hasEnergy && hasArena) return;
+      db.exec('DROP TABLE IF EXISTS codeworld_reward_log_v2');
+      db.exec(`CREATE TABLE codeworld_reward_log_v2 (
+        key TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('task','practice','hatch','arena','promotion')),
+        ref TEXT NOT NULL,
+        coins INTEGER NOT NULL DEFAULT 0,
+        xp INTEGER NOT NULL DEFAULT 0,
+        energy INTEGER NOT NULL DEFAULT 0,
+        created INTEGER NOT NULL
+      )`);
+      db.exec(`INSERT INTO codeworld_reward_log_v2(key,user_id,kind,ref,coins,xp,energy,created)
+        SELECT key,user_id,kind,ref,coins,xp,${hasEnergy ? 'energy' : '0'},created
+        FROM codeworld_reward_log`);
+      db.exec('DROP TABLE codeworld_reward_log');
+      db.exec('ALTER TABLE codeworld_reward_log_v2 RENAME TO codeworld_reward_log');
+      db.exec(
+        'CREATE INDEX IF NOT EXISTS codeworld_reward_log_user ON codeworld_reward_log(user_id, created)',
+      );
+    },
+    down(db) {
+      const table = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='codeworld_reward_log'")
+        .get();
+      if (!table) return;
+      db.exec('DROP TABLE IF EXISTS codeworld_reward_log_v1');
+      db.exec(`CREATE TABLE codeworld_reward_log_v1 (
+        key TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('task','practice','hatch')),
+        ref TEXT NOT NULL,
+        coins INTEGER NOT NULL DEFAULT 0,
+        xp INTEGER NOT NULL DEFAULT 0,
+        created INTEGER NOT NULL
+      )`);
+      db.exec(`INSERT INTO codeworld_reward_log_v1(key,user_id,kind,ref,coins,xp,created)
+        SELECT key,user_id,kind,ref,coins,xp,created
+        FROM codeworld_reward_log
+        WHERE kind IN ('task','practice','hatch')`);
+      db.exec('DROP TABLE codeworld_reward_log');
+      db.exec('ALTER TABLE codeworld_reward_log_v1 RENAME TO codeworld_reward_log');
+      db.exec(
+        'CREATE INDEX IF NOT EXISTS codeworld_reward_log_user ON codeworld_reward_log(user_id, created)',
+      );
+    },
+  },
 ];
+
+function runMigrationAction(db, action) {
+  if (typeof action === 'function') {
+    action(db);
+    return;
+  }
+  for (const sql of action) db.exec(sql);
+}
 
 export function ensureVersionTable(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -127,7 +199,7 @@ export function applyMigrations(db) {
     if (done.has(step.version)) continue;
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const sql of step.up) db.exec(sql);
+      runMigrationAction(db, step.up);
       db.prepare('INSERT INTO schema_migrations(version,name,applied) VALUES(?,?,?)').run(
         step.version,
         step.name,
@@ -162,16 +234,17 @@ export function migrationStatus(db) {
   }));
 }
 
-/** 只回滚 CodeWorld 专用表（默认不删数据之外的东西；调用方必须先备份）。 */
+/** 只回滚 CodeWorld 专用迁移（按版本降序回滚到目标版本；调用方必须先备份）。 */
 export function rollBackMigration(db, version) {
   const step = MIGRATIONS.find((s) => s.version === version);
   if (!step) throw new Error(`没有版本 ${version}`);
+  const targets = MIGRATIONS.filter((s) => s.version >= version).sort((a, b) => b.version - a.version);
   // down 里先删子表再删父表，外键约束下也是安全的
   // （PRAGMA foreign_keys 在事务里是 no-op，所以不用它绕约束）。
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (const sql of step.down) db.exec(sql);
-    db.prepare('DELETE FROM schema_migrations WHERE version=?').run(version);
+    for (const s of targets) runMigrationAction(db, s.down);
+    db.prepare('DELETE FROM schema_migrations WHERE version>=?').run(version);
     db.exec('COMMIT');
   } catch (e) {
     try {

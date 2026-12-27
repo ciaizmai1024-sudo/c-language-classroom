@@ -226,6 +226,18 @@ export function CodeWorldApp({ user }: CodeWorldAppProps) {
               },
             )
           }
+          onRefresh={() =>
+            void call(
+              () => codeworldApi.save(),
+              (v) => {
+                setSave(v.save);
+                if (v.save)
+                  setNotice(
+                    `已刷新：体力 ${v.save.energy} · 金币 ${v.save.coins} · 等级 ${v.save.level}`,
+                  );
+              },
+            )
+          }
         />
       )}
 
@@ -287,6 +299,7 @@ function PetRoom({
   onHatch,
   onAct,
   onEvolve,
+  onRefresh,
   onMode,
   onPause,
 }: {
@@ -302,6 +315,7 @@ function PetRoom({
   onHatch: () => void;
   onAct: (action: string) => void;
   onEvolve: () => void;
+  onRefresh: () => void;
   onMode: (m: "fps30" | "static") => void;
   onPause: () => void;
 }) {
@@ -416,6 +430,9 @@ function PetRoom({
           <button type="button" className="cw-btn" onClick={() => onPause()}>
             {paused ? "继续动画" : "暂停动画"}
           </button>
+          <button type="button" className="cw-btn" disabled={busy} onClick={() => onRefresh()}>
+            刷新状态
+          </button>
         </div>
         <h3>
           {save.petName}
@@ -502,6 +519,19 @@ function PetRoom({
         >
           进化
         </button>
+        <h4>提升体力与金币（课堂联动）</h4>
+        <p className="muted">
+          分层练习答对：
+          {config.rewards.practice
+            .map((r) => `${r.label} +${r.coins}金币/+${r.energy}体力`)
+            .join(" · ")}
+          。
+        </p>
+        <p className="muted">
+          排位赛胜出：每局 +{config.rewards.arena.coins}金币 / +{config.rewards.arena.energy}体力；
+          晋级成功：+{config.rewards.promotion.coins}金币 / +{config.rewards.promotion.energy}体力
+          （金币享房屋倍率，体力上限 100）。
+        </p>
       </section>
     </div>
   );
@@ -558,7 +588,7 @@ function ShopBoard({
         ))}
       </div>
       <h3>房屋</h3>
-      <p className="muted">房屋影响任务与练习金币倍率，由服务端计算。</p>
+      <p className="muted">房屋影响任务、分层练习与排位胜出的金币倍率，由服务端计算。</p>
       <div className="cw-shopgrid">
         {config.houses.map((h) => (
           <article className="cw-shopcard" key={h.id}>

@@ -102,7 +102,10 @@ function down() {
   if (!MIGRATIONS.some((s) => s.version === version))
     throw new Error(`没有版本 ${version}（可做：${MIGRATIONS.map((s) => s.version).join(", ")}）`);
   const step = rollBackMigration(db, version);
-  console.log(`已回滚版本 ${version} ${step.name}：删掉 ${step.down.length} 张 CodeWorld 专用表`);
+  const detail = Array.isArray(step.down)
+    ? `删掉 ${step.down.length} 张 CodeWorld 专用表`
+    : step.title;
+  console.log(`已回滚版本 ${version} ${step.name}：${detail}`);
   console.log("其它表（users/sessions/attempts/arena_*/exam*）没有动。重新启动应用会再次自动建表。");
 }
 

@@ -98,11 +98,12 @@ npm run cw:admin -- up                                    # 手工补做迁移
 - 流水表 `codeworld_reward_log(key PRIMARY KEY, kind, ref, ...)` 使用 `INSERT ... ON CONFLICT(key) DO NOTHING`，`changes=0` 就不再发第二份（另有 `(user_id,created)` 索引便于审计）。
 - CodeWorld 正式任务：键由 `task:` 加 `[userId, taskId]` 的 JSON 序列化组成，每位学生首次通过各发一次。旧键 `task:<taskId>` 只对该流水原属学生有效，不会阻止其他学生领同一道题的奖；该逻辑兼容旧库，无需迁移，不会为旧记录自动补发。
   金币按房屋倍率放大（nest 1.0 / cabin 1.15 / treehouse 1.3），倍率由服务端算，客户端传的数字不算数。
-- `/api/practice` 联动：GET 发票（现有逻辑不变，一次有效票）；POST 把
-  **读票 → 原子消费（`DELETE ... changes=0` 就 409）→ 写 attempts → 记错题 → 发练习奖励** 全放进同一个同步事务，
+- `/api/practice` 分层练习联动：GET 发票（现有逻辑不变，一次有效票）；POST 把
+  **读票 → 原子消费（`DELETE ... changes=0` 就 409）→ 写 attempts → 记错题 → 发分层练习奖励** 全放进同一个同步事务，
   `key = practice:<ticketId>` 保证按票幂等；答错不发奖；班级未开或没有存档不发奖。
   重放同一张票：既不能再写 attempts，也不能再发奖（测试已覆盖）。
-- 练习奖励基线 4 金币 / 6 经验，同样吃房屋加成（当前 cabin 下实发 5 金币）。
+- 分层练习按题目层级发奖（金币吃房屋加成，体力封顶 100）：1 级基础巩固 4 金币 / +4 体力 / 6 经验；2 级进阶练习 6 金币 / +6 体力 / 8 经验；3 级综合应用 8 金币 / +8 体力 / 10 经验。
+- 排位赛与晋级赛胜出联动：以服务端定局（`arena.mjs` `decide` / `promotionAnswer` 同事务）为凭证，排位胜出 `key = arena:<matchId>` 发 12 金币 / +15 体力 / 12 经验，晋级成功 `key = promotion:<promotionId>` 发 20 金币 / +25 体力 / 20 经验（金币吃房屋加成，体力封顶 100；败者与未分胜负不发奖）。迁移版本 2（`codeworld-reward-energy-arena`）为 `codeworld_reward_log` 增加 `energy` 列并扩展来源约束。
 - 教师重判不发奖，也不新增流水（测试用审计行数验证）。
 - 事务里只有 SQL，不做文件/网络 I/O；判题在事务外先跑完，再进事务写库。
 

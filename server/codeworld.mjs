@@ -5,17 +5,21 @@
 //  - 奖励靠 codeworld_reward_log.key 唯一约束去重，重复提交不会重复发。
 import { db, all, get, run } from "./db.mjs";
 import {
+  ARENA_WIN_REWARD,
   HOUSES,
   ITEMS,
   MAX_STAGE,
   NAME_MAX,
   NAME_MIN,
   PET_ACTIONS,
+  PRACTICE_REWARDS,
+  PROMOTION_WIN_REWARD,
   SPECIES,
   actionBlocked,
   actionDelta,
   clampStat,
   levelForXp,
+  practiceRewardForLevel,
   rewardCoins,
   stageRequirement,
   xpForLevel,
@@ -234,6 +238,11 @@ export function configFor(user) {
       item: a.item,
       needs: a.needs,
     })),
+    rewards: {
+      practice: Object.values(PRACTICE_REWARDS).map((r) => ({ ...r })),
+      arena: { ...ARENA_WIN_REWARD },
+      promotion: { ...PROMOTION_WIN_REWARD },
+    },
   };
 }
 
@@ -312,36 +321,49 @@ export function readSave(user) {
   return publicSave(user.id);
 }
 
-/** 发奖：key 已存在就返回 null（不发第二份），否则同事务改余额。 */
-function grantReward({ userId, kind, ref, coins, xp, now, house }) {
-  const s = get("SELECT xp,house FROM codeworld_saves WHERE user_id=?", userId);
+/** 发奖：key 已存在就返回 null（不发第二份），否则同事务改余额、经验与体力。 */
+function grantReward({ userId, kind, ref, coins = 0, xp = 0, energy = 0, now, house }) {
+  const s = get("SELECT xp,energy,house FROM codeworld_saves WHERE user_id=?", userId);
   if (!s) return null; // 没有存档就不发奖，不留下空头流水
   // 旧版任务 key 只含任务 ID。保留已发流水，同时让同一任务可分别奖励不同学生。
   if (kind === "task" && get("SELECT 1 FROM codeworld_reward_log WHERE key=? AND user_id=?", `task:${ref}`, userId)) return null;
   const key = kind === "task" ? `task:${JSON.stringify([userId, ref])}` : `${kind}:${ref}`;
   const real = coins ? rewardCoins(coins, house ?? s.house ?? "nest") : 0;
+  const xpGain = Math.max(0, Math.trunc(Number(xp) || 0));
+  const wantEnergy = Math.max(0, Math.trunc(Number(energy) || 0));
+  const nextEnergy = clampStat(s.energy + wantEnergy);
+  const realEnergy = nextEnergy - s.energy;
   const r = run(
-    `INSERT INTO codeworld_reward_log(key,user_id,kind,ref,coins,xp,created)
-     VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING`,
+    `INSERT INTO codeworld_reward_log(key,user_id,kind,ref,coins,xp,energy,created)
+     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING`,
     key,
     userId,
     kind,
     ref,
     real,
-    xp ?? 0,
+    xpGain,
+    realEnergy,
     now,
   );
   if (!r.changes) return null;
-  const xpTotal = s.xp + (xp ?? 0);
+  const xpTotal = s.xp + xpGain;
   run(
-    "UPDATE codeworld_saves SET coins=coins+?, xp=?, level=?, updated=? WHERE user_id=?",
+    "UPDATE codeworld_saves SET coins=coins+?, xp=?, level=?, energy=?, updated=? WHERE user_id=?",
     real,
     xpTotal,
     levelForXp(xpTotal),
+    nextEnergy,
     now,
     userId,
   );
-  return { coins: real, xp: xp ?? 0, key };
+  return {
+    coins: real,
+    xp: xpGain,
+    energy: realEnergy,
+    energyCapped: wantEnergy > 0 && realEnergy < wantEnergy,
+    energyAfter: nextEnergy,
+    key,
+  };
 }
 
 export function petAct(user, action) {
@@ -648,19 +670,65 @@ export function submitTask(user, taskId, code, { log = true } = {}) {
   });
 }
 
-/** 练习联动：与消费票、写 attempts 同一个事务；按票幂等。 */
-export function awardPractice({ userId, ticketId, correct, class: cls }) {
+/** 分层练习联动：与消费票、写 attempts 同一个事务；按票幂等，按题目层级加金币、体力与经验。 */
+export function awardPractice({ userId, ticketId, correct, level = 1, class: cls }) {
   if (!correct) return null;
+  if (!classAccess(cls ?? classOf(userId)).enabled) return null;
+  if (!saveRow(userId)) return null;
+  const tier = practiceRewardForLevel(level);
+  const reward = grantReward({
+    userId,
+    kind: "practice",
+    ref: ticketId,
+    coins: tier.coins,
+    xp: tier.xp,
+    energy: tier.energy,
+    now: Date.now(),
+  });
+  return reward ? { ...reward, level: tier.level } : null;
+}
+
+/** 排位赛胜出联动：与定局写 arena_matches / arena_ranks 同事务，按对局 ID 幂等。 */
+export function awardArenaWin({ userId, matchId, class: cls }) {
+  if (!userId || !matchId) return null;
   if (!classAccess(cls ?? classOf(userId)).enabled) return null;
   if (!saveRow(userId)) return null;
   return grantReward({
     userId,
-    kind: "practice",
-    ref: ticketId,
-    coins: 4,
-    xp: 6,
+    kind: "arena",
+    ref: String(matchId),
+    coins: ARENA_WIN_REWARD.coins,
+    xp: ARENA_WIN_REWARD.xp,
+    energy: ARENA_WIN_REWARD.energy,
     now: Date.now(),
   });
+}
+
+/** 晋级赛胜出联动：与晋级定局同事务，按晋级赛 ID 幂等。 */
+export function awardPromotionWin({ userId, promotionId, class: cls }) {
+  if (!userId || !promotionId) return null;
+  if (!classAccess(cls ?? classOf(userId)).enabled) return null;
+  if (!saveRow(userId)) return null;
+  return grantReward({
+    userId,
+    kind: "promotion",
+    ref: String(promotionId),
+    coins: PROMOTION_WIN_REWARD.coins,
+    xp: PROMOTION_WIN_REWARD.xp,
+    energy: PROMOTION_WIN_REWARD.energy,
+    now: Date.now(),
+  });
+}
+
+/** 查询已入账的某条奖励（用于对手提交或轮询结算后向胜者展示实际发奖）。 */
+export function rewardFor(kind, ref, userId) {
+  if (!userId || !ref) return null;
+  const row = get(
+    "SELECT key,coins,xp,energy FROM codeworld_reward_log WHERE key=? AND user_id=?",
+    `${kind}:${ref}`,
+    userId,
+  );
+  return row ? { coins: row.coins, xp: row.xp, energy: row.energy, key: row.key } : null;
 }
 
 // ---------------------------------------------------------------- 教师侧
@@ -743,7 +811,7 @@ export function teacherSummary(cls) {
 
 export function teacherAudit(cls, limit = 50) {
   return all(
-    `SELECT l.key,l.kind,l.ref,l.coins,l.xp,l.created,u.name
+    `SELECT l.key,l.kind,l.ref,l.coins,l.xp,l.energy,l.created,u.name
      FROM codeworld_reward_log l JOIN users u ON u.id=l.user_id
      WHERE u.class=? ORDER BY l.created DESC LIMIT ?`,
     cls,
@@ -751,4 +819,5 @@ export function teacherAudit(cls, limit = 50) {
   );
 }
 
-export const PRACTICE_REWARD = Object.freeze({ coins: 4, xp: 6 });
+export const PRACTICE_REWARD = PRACTICE_REWARDS[1];
+export { PRACTICE_REWARDS, ARENA_WIN_REWARD, PROMOTION_WIN_REWARD };

@@ -109,15 +109,36 @@ test("事务里出错整段回滚：不会留下半套存档/流水", () => {
   assert.equal(get("SELECT COUNT(*) n FROM codeworld_reward_log WHERE user_id='m2'").n, 0);
 });
 
-test("奖励流水 key 唯一：同一次判题重放不会多一行", () => {
+test("奖励流水 key 唯一：同一次判题重放不会多一行，且支持体力与排位来源", () => {
   run(
     "INSERT INTO codeworld_saves(user_id,species,hunger,mood,energy,hatched,pet_name,created,updated) VALUES('m2','leki',40,60,85,1,'雷雷',1,1)",
   );
   const insert =
-    "INSERT INTO codeworld_reward_log(key,user_id,kind,ref,coins,xp,created) VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING";
-  assert.equal(run(insert, "practice:t1", "m2", "practice", "t1", 4, 6, 1).changes, 1);
-  assert.equal(run(insert, "practice:t1", "m2", "practice", "t1", 4, 6, 2).changes, 0);
+    "INSERT INTO codeworld_reward_log(key,user_id,kind,ref,coins,xp,energy,created) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(key) DO NOTHING";
+  assert.equal(run(insert, "practice:t1", "m2", "practice", "t1", 4, 6, 4, 1).changes, 1);
+  assert.equal(run(insert, "practice:t1", "m2", "practice", "t1", 4, 6, 4, 2).changes, 0);
+  assert.equal(run(insert, "arena:101", "m2", "arena", "101", 12, 12, 15, 3).changes, 1);
+  assert.equal(run(insert, "promotion:7", "m2", "promotion", "7", 20, 20, 25, 4).changes, 1);
   assert.equal(get("SELECT COUNT(*) n FROM codeworld_reward_log WHERE ref='t1'").n, 1);
+  assert.equal(get("SELECT energy FROM codeworld_reward_log WHERE key='arena:101'").energy, 15);
+  assert.throws(
+    () => run(insert, "bad:1", "m2", "unknown", "1", 1, 1, 1, 5),
+    /CHECK/,
+  );
+  // 重删 schema_migrations 后重跑 applyMigrations：已存在的 energy 数值不能被清零
+  run("DELETE FROM schema_migrations");
+  applyMigrations(db);
+  assert.equal(get("SELECT energy FROM codeworld_reward_log WHERE key='practice:t1'").energy, 4);
+  assert.equal(get("SELECT energy FROM codeworld_reward_log WHERE key='arena:101'").energy, 15);
+  // 单独回滚 v2 再升回 v2：v1 行保留，arena/promotion 约束随之切换
+  rollBackMigration(db, 2);
+  assert.equal(get("SELECT COUNT(*) n FROM codeworld_reward_log WHERE key='practice:t1'").n, 1);
+  assert.throws(
+    () => run("INSERT INTO codeworld_reward_log(key,user_id,kind,ref,coins,xp,created) VALUES('arena:9','m2','arena','9',12,12,6)"),
+    /CHECK/,
+  );
+  assert.deepEqual(applyMigrations(db).map((s) => s.version), [2]);
+  assert.equal(get("SELECT COUNT(*) n FROM codeworld_reward_log WHERE key='practice:t1'").n, 1);
   // 按 (user,kind,ref) 建了索引，幂等检查不用扫全表
   assert.ok(
     all("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='codeworld_reward_log'").some(
@@ -146,7 +167,7 @@ test("down 只删 CodeWorld 专用表，老业务表和数据留着；再 up 会
   assert.equal(get("SELECT COUNT(*) n FROM attempts WHERE user_id='m1'").n, 1);
   assert.ok(get("SELECT name FROM sqlite_master WHERE type='table' AND name='users'"));
   assert.equal(get("PRAGMA integrity_check").integrity_check, "ok");
-  assert.equal(applyMigrations(db).length, 1); // 重新启动就补回来
+  assert.equal(applyMigrations(db).length, MIGRATIONS.length); // 重新启动就补回来
   assert.ok(cwTables().includes("codeworld_saves"));
   assert.equal(get("SELECT COUNT(*) n FROM codeworld_saves").n, 0); // 表是新的，旧游戏数据已按预期清掉
 });

@@ -10,7 +10,13 @@ import { spawn } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { TASKS } from "../lib/codeworld/tasks.mjs";
-import { SPECIES, ITEMS } from "../lib/codeworld/game.mjs";
+import {
+  SPECIES,
+  ITEMS,
+  PRACTICE_REWARDS,
+  ARENA_WIN_REWARD,
+  PROMOTION_WIN_REWARD,
+} from "../lib/codeworld/game.mjs";
 import { questions } from "../server/questions.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "codeworld-api-"));
@@ -24,6 +30,7 @@ const env = {
   ...process.env,
   DB_PATH: join(dir, "db.sqlite"),
   HOST: "127.0.0.1",
+  ARENA_WAIT_MS: "80",
   OMLX_BASE_URL: "http://127.0.0.1:9/v1",
   OMLX_MODEL: "TEST-QWEN",
   OMLX_API_KEY: "TEST-KEY",
@@ -467,57 +474,223 @@ test("教师重判不发奖；学生不能调教师接口", async () => {
   assert.ok(subs.every((s) => s.code));
 });
 
-test("练习联动：票一次性、attempts 与奖励同事务、重放不重复发", async () => {
-  let picked = null;
-  for (let i = 0; i < 12 && !picked; i++) {
-    const q = await ok(`/api/practice?topic=${encodeURIComponent("if语句")}`, "GET", undefined, "cw_a");
+test("分层练习联动：票一次性、按层级提升体力与金币、重放不重复发、体力封顶100", async () => {
+  // 先把 cw_a 体力调低到 30，清晰观察 1/2/3 级练习对体力与金币的递增提升
+  sql("UPDATE codeworld_saves SET energy=30 WHERE user_id='cw_a'");
+  const topicName = "运算与表达式";
+  const solveOnce = async (who) => {
+    const q = await ok(`/api/practice?topic=${encodeURIComponent(topicName)}`, "GET", undefined, who);
     const b = bank.get(q.id);
     assert.ok(b, "服务端发了一张不在题库里的题");
-    if (b.options.length) picked = { ticket: q.ticket, bank: b };
-    else await api("/api/practice", "POST", { ticket: q.ticket, answer: "0" }, "cw_a");
-  }
-  assert.ok(picked, "12 次里没抽到选择题，题库布局变了");
-  const saveBefore = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+    const res = await ok("/api/practice", "POST", { ticket: q.ticket, answer: b.answer }, who);
+    return { q, b, res };
+  };
+
+  // 第 1 题（1 级基础巩固）：小木屋 1.15 倍率
+  const save0 = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
   const attemptsBefore = rows("SELECT COUNT(*) n FROM attempts WHERE user_id='cw_a'")[0].n;
-  const first = await ok(
-    "/api/practice",
-    "POST",
-    { ticket: picked.ticket, answer: picked.bank.answer },
-    "cw_a",
-  );
-  assert.equal(first.correct, true);
-  const practiceCoins = Math.round(4 * 1.15); // 练习奖励同样吃小木屋加成
-  assert.equal(first.reward.coins, practiceCoins);
-  assert.equal(first.reward.xp, 6);
-  assert.match(first.reward.key, /^practice:/);
-  const saveAfter = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
-  assert.equal(saveAfter.coins, saveBefore.coins + practiceCoins);
+  const l1 = await solveOnce("cw_a");
+  assert.equal(l1.q.level, 1);
+  assert.equal(l1.res.correct, true);
+  const l1Coins = Math.round(PRACTICE_REWARDS[1].coins * 1.15);
+  assert.equal(l1.res.reward.level, 1);
+  assert.equal(l1.res.reward.coins, l1Coins);
+  assert.equal(l1.res.reward.energy, PRACTICE_REWARDS[1].energy);
+  assert.equal(l1.res.reward.xp, PRACTICE_REWARDS[1].xp);
+  assert.match(l1.res.reward.key, /^practice:/);
+  const save1 = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(save1.coins, save0.coins + l1Coins);
+  assert.equal(save1.energy, save0.energy + PRACTICE_REWARDS[1].energy);
   assert.equal(rows("SELECT COUNT(*) n FROM attempts WHERE user_id='cw_a'")[0].n, attemptsBefore + 1);
-  // 重放同一张票：既不能再写 attempts，也不能再发奖
+
+  // 重放同一张票：既不能再写 attempts，也不能再发奖（金币与体力都不变）
   const [replay] = await api(
     "/api/practice",
     "POST",
-    { ticket: picked.ticket, answer: picked.bank.answer },
+    { ticket: l1.q.ticket, answer: l1.b.answer },
     "cw_a",
   );
   assert.equal(replay, 409);
   assert.equal(rows("SELECT COUNT(*) n FROM attempts WHERE user_id='cw_a'")[0].n, attemptsBefore + 1);
-  const audit = await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher");
-  assert.equal(audit.filter((r) => r.kind === "practice").length, 1);
-  // 答错不发奖
-  let second = null;
-  for (let i = 0; i < 12 && !second; i++) {
+  const afterReplay = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(afterReplay.coins, save1.coins);
+  assert.equal(afterReplay.energy, save1.energy);
+
+  // 再连续答对 2 道 1 级题，触发升到 2 级（进阶练习）
+  await solveOnce("cw_a");
+  await solveOnce("cw_a");
+  const beforeL2 = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const l2 = await solveOnce("cw_a");
+  assert.equal(l2.q.level, 2, "连对 3 题后应升至 2 级进阶练习");
+  const l2Coins = Math.round(PRACTICE_REWARDS[2].coins * 1.15);
+  assert.equal(l2.res.reward.level, 2);
+  assert.equal(l2.res.reward.coins, l2Coins);
+  assert.equal(l2.res.reward.energy, PRACTICE_REWARDS[2].energy);
+  assert.equal(l2.res.reward.xp, PRACTICE_REWARDS[2].xp);
+  const afterL2 = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(afterL2.coins, beforeL2.coins + l2Coins);
+  assert.equal(afterL2.energy, beforeL2.energy + PRACTICE_REWARDS[2].energy);
+
+  // 再连对 2 道 2 级题，升至 3 级（综合应用）
+  await solveOnce("cw_a");
+  await solveOnce("cw_a");
+  const beforeL3 = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const l3 = await solveOnce("cw_a");
+  assert.equal(l3.q.level, 3, "连对 3 道 2 级题后应升至 3 级综合应用");
+  const l3Coins = Math.round(PRACTICE_REWARDS[3].coins * 1.15);
+  assert.equal(l3.res.reward.level, 3);
+  assert.equal(l3.res.reward.coins, l3Coins);
+  assert.equal(l3.res.reward.energy, PRACTICE_REWARDS[3].energy);
+  assert.equal(l3.res.reward.xp, PRACTICE_REWARDS[3].xp);
+  const afterL3 = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(afterL3.coins, beforeL3.coins + l3Coins);
+  assert.equal(afterL3.energy, beforeL3.energy + PRACTICE_REWARDS[3].energy);
+
+  // 体力接近上限（98）时，答对 3 级题体力封顶 100，金币仍正常发放
+  sql("UPDATE codeworld_saves SET energy=98 WHERE user_id='cw_a'");
+  const beforeCap = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const capped = await solveOnce("cw_a");
+  assert.equal(capped.res.reward.energy, 2);
+  assert.equal(capped.res.reward.energyCapped, true);
+  assert.equal(capped.res.reward.coins, l3Coins);
+  const afterCap = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(afterCap.energy, 100);
+  assert.equal(afterCap.coins, beforeCap.coins + l3Coins);
+
+  // 答错不发奖（金币、体力、流水均不增）
+  const auditBeforeWrong = (
+    await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher")
+  ).filter((r) => r.kind === "practice");
+  let wrongQ = null;
+  for (let i = 0; i < 12 && !wrongQ; i++) {
     const q = await ok(`/api/practice?topic=${encodeURIComponent("if语句")}`, "GET", undefined, "cw_a");
     const b = bank.get(q.id);
-    if (b.options.length) second = { ticket: q.ticket, bank: b };
+    if (b.options.length) wrongQ = { q, b };
     else await api("/api/practice", "POST", { ticket: q.ticket, answer: "0" }, "cw_a");
   }
-  const wrongAnswer = second.bank.options.find((o) => o !== second.bank.answer);
-  const bad = await ok("/api/practice", "POST", { ticket: second.ticket, answer: wrongAnswer }, "cw_a");
+  const wrongAnswer = wrongQ.b.options.find((o) => o !== wrongQ.b.answer);
+  const bad = await ok("/api/practice", "POST", { ticket: wrongQ.q.ticket, answer: wrongAnswer }, "cw_a");
   assert.equal(bad.correct, false);
   assert.equal(bad.reward, undefined);
-  const audit2 = await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher");
-  assert.equal(audit2.filter((r) => r.kind === "practice").length, 1);
+  const auditAfterWrong = (
+    await ok(`/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`, "GET", undefined, "cw_teacher")
+  ).filter((r) => r.kind === "practice");
+  assert.equal(auditAfterWrong.length, auditBeforeWrong.length);
+  assert.ok(auditAfterWrong.every((r) => typeof r.energy === "number"));
+});
+
+test("排位赛与晋级赛胜出联动：胜者增加体力与金币，败者不加，重查不重复发", async () => {
+  // 1) 真人对局：cw_a 与 cw_b 匹配，cw_a 全对获胜，cw_b 全错落败
+  sql("UPDATE codeworld_saves SET energy=40 WHERE user_id='cw_a'");
+  sql("UPDATE codeworld_saves SET energy=40 WHERE user_id='cw_b'");
+  const a0 = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const b0 = (await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save;
+
+  const joinA = await ok("/api/arena/join", "POST", {}, "cw_a");
+  const joinB = await ok("/api/arena/join", "POST", {}, "cw_b");
+  assert.equal(joinA.match.id, joinB.match.id, "同班两名学生应匹配到同一局");
+  const matchId = joinA.match.id;
+  const qRow = rows(
+    `SELECT q.kind, q.answer, q.items FROM arena_matches m JOIN arena_questions q ON q.id=m.question_id WHERE m.id=${matchId}`,
+  )[0];
+  assert.ok(qRow);
+  const winBody =
+    qRow.kind && qRow.kind !== "code"
+      ? { matchId, answers: JSON.parse(qRow.answer) }
+      : { matchId, code: qRow.answer };
+  const loseBody =
+    qRow.kind && qRow.kind !== "code"
+      ? { matchId, answers: JSON.parse(qRow.answer).map(() => "__WRONG__") }
+      : { matchId, code: "int main(void){return 0;}" };
+
+  // cw_a 先交，cw_b 后交触发定局
+  const ansA = await ok("/api/arena/answer", "POST", winBody, "cw_a");
+  assert.equal(ansA.match.result.pending, true);
+  const ansB = await ok("/api/arena/answer", "POST", loseBody, "cw_b");
+  assert.equal(ansB.match.status, "over");
+  assert.equal(ansB.match.result.win, false);
+  assert.equal(ansB.match.result.codeworldReward, null);
+
+  const expectedArenaCoins = Math.round(ARENA_WIN_REWARD.coins * 1.15); // cw_a 住小木屋
+  const a1 = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  const b1 = (await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save;
+  assert.equal(a1.coins, a0.coins + expectedArenaCoins);
+  assert.equal(a1.energy, a0.energy + ARENA_WIN_REWARD.energy);
+  assert.equal(a1.xp, a0.xp + ARENA_WIN_REWARD.xp);
+  assert.equal(b1.coins, b0.coins, "败者不应增加金币");
+  assert.equal(b1.energy, b0.energy, "败者不应增加体力");
+  // cw_a 轮询刚结束的对局状态时，也能看到自己的 CodeWorld 奖励
+  const pollA = await ok(`/api/arena/status?matchId=${matchId}`, "GET", undefined, "cw_a");
+  assert.equal(pollA.match.result.win, true);
+  assert.equal(pollA.match.result.codeworldReward.coins, expectedArenaCoins);
+  assert.equal(pollA.match.result.codeworldReward.energy, ARENA_WIN_REWARD.energy);
+
+  // 2) 人机对局胜出：cw_b 单独匹配，等 AI 加入后战胜 AI，拿到排位奖励（cw_b 住纸盒窝 1.0 倍率）
+  await ok("/api/arena/join", "POST", {}, "cw_b");
+  await new Promise((r) => setTimeout(r, 120));
+  const statusAi = await ok("/api/arena/status", "GET", undefined, "cw_b");
+  assert.equal(statusAi.match.ai, true);
+  assert.equal(statusAi.match.status, "play");
+  const aiMatchId = statusAi.match.id;
+  const aiQ = rows(
+    `SELECT q.kind, q.answer FROM arena_matches m JOIN arena_questions q ON q.id=m.question_id WHERE m.id=${aiMatchId}`,
+  )[0];
+  const aiWinBody =
+    aiQ.kind && aiQ.kind !== "code"
+      ? { matchId: aiMatchId, answers: JSON.parse(aiQ.answer) }
+      : { matchId: aiMatchId, code: aiQ.answer };
+  const aiRes = await ok("/api/arena/answer", "POST", aiWinBody, "cw_b");
+  assert.equal(aiRes.match.status, "over");
+  assert.equal(aiRes.match.result.win, true);
+  assert.equal(aiRes.match.result.codeworldReward.coins, ARENA_WIN_REWARD.coins);
+  assert.equal(aiRes.match.result.codeworldReward.energy, ARENA_WIN_REWARD.energy);
+  assert.equal(aiRes.match.result.codeworldReward.key, `arena:${aiMatchId}`);
+  const b2 = (await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save;
+  assert.equal(b2.coins, b1.coins + ARENA_WIN_REWARD.coins);
+  assert.equal(b2.energy, b1.energy + ARENA_WIN_REWARD.energy);
+
+  // 重复轮询状态不会再次发奖
+  await ok("/api/arena/status", "GET", undefined, "cw_b");
+  const b2Again = (await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save;
+  assert.equal(b2Again.coins, b2.coins);
+  assert.equal(b2Again.energy, b2.energy);
+
+  // 3) 晋级赛胜出：给 cw_b 满 10 星开晋级赛，通过要求题数后获得晋级体力与金币奖励
+  sql("UPDATE arena_ranks SET stars=10, tier=0 WHERE user_id='cw_b'");
+  sql("UPDATE codeworld_saves SET energy=50 WHERE user_id='cw_b'");
+  const bPrePromo = (await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save;
+  const promoStart = await ok("/api/arena/promotion/start", "POST", {}, "cw_b");
+  const promoId = promoStart.promotion.id;
+  const promoQs = JSON.parse(rows(`SELECT questions FROM promotions WHERE id=${promoId}`)[0].questions);
+  let promoOut = null;
+  for (let i = 0; i < promoStart.promotion.need; i++) {
+    promoOut = await ok(
+      "/api/arena/promotion/answer",
+      "POST",
+      { promotionId: promoId, code: promoQs[i].answer },
+      "cw_b",
+    );
+  }
+  assert.equal(promoOut.promotion.status, "over");
+  assert.equal(promoOut.promotion.promoted, true);
+  assert.equal(promoOut.promotion.codeworldReward.coins, PROMOTION_WIN_REWARD.coins);
+  assert.equal(promoOut.promotion.codeworldReward.energy, PROMOTION_WIN_REWARD.energy);
+  assert.equal(promoOut.promotion.codeworldReward.key, `promotion:${promoId}`);
+  const bPostPromo = (await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save;
+  assert.equal(bPostPromo.coins, bPrePromo.coins + PROMOTION_WIN_REWARD.coins);
+  assert.equal(bPostPromo.energy, bPrePromo.energy + PROMOTION_WIN_REWARD.energy);
+
+  // 教师审计流水能看到 arena 与 promotion 的金币与体力记录
+  const audit = await ok(
+    `/api/codeworld/teacher/audit?class=${encodeURIComponent(CLASS)}`,
+    "GET",
+    undefined,
+    "cw_teacher",
+  );
+  const arenaRow = audit.find((r) => r.key === `arena:${matchId}`);
+  const promoRow = audit.find((r) => r.key === `promotion:${promoId}`);
+  assert.ok(arenaRow && arenaRow.kind === "arena" && arenaRow.energy === ARENA_WIN_REWARD.energy);
+  assert.ok(promoRow && promoRow.kind === "promotion" && promoRow.energy === PROMOTION_WIN_REWARD.energy);
 });
 
 test("班级关掉后学生进不来，但存档和数据都不丢", async () => {
