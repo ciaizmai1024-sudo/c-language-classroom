@@ -11,6 +11,14 @@ import {
   type TeacherSubmission,
 } from "./api";
 
+const KIND_LABEL: Record<TeacherAuditRow["kind"], string> = {
+  task: "任务",
+  practice: "分层练习",
+  arena: "排位胜出",
+  promotion: "晋级成功",
+  hatch: "孵化新手包",
+};
+
 interface TeacherBoardProps {
   config: CwConfig;
   onError: (message: string) => void;
@@ -273,6 +281,7 @@ export function TeacherBoard({ config, onError, onNotice }: TeacherBoardProps) {
                   <th>学生</th>
                   <th>来源</th>
                   <th>金币</th>
+                  <th>体力</th>
                   <th>经验</th>
                   <th>键</th>
                 </tr>
@@ -280,15 +289,16 @@ export function TeacherBoard({ config, onError, onNotice }: TeacherBoardProps) {
               <tbody>
                 {audit.length === 0 && (
                   <tr>
-                    <td colSpan={6}>还没有奖励流水。</td>
+                    <td colSpan={7}>还没有奖励流水。</td>
                   </tr>
                 )}
                 {audit.map((a) => (
                   <tr key={a.key}>
                     <td>{new Date(a.created).toLocaleString("zh-CN")}</td>
                     <td>{a.name}</td>
-                    <td>{a.kind}</td>
+                    <td>{KIND_LABEL[a.kind] ?? a.kind}</td>
                     <td>{a.coins}</td>
+                    <td>{a.energy ? `+${a.energy}` : "—"}</td>
                     <td>{a.xp}</td>
                     <td className="muted">{a.key}</td>
                   </tr>

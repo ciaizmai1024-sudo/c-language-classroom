@@ -202,7 +202,21 @@ type Question = {
   ticket: string;
   repeated: boolean;
 };
-type Result = { correct: boolean; answer: string; explanation: string };
+type CodeWorldReward = {
+  coins: number;
+  xp: number;
+  energy: number;
+  level?: number;
+  energyCapped?: boolean;
+  energyAfter?: number;
+  key: string;
+};
+type Result = {
+  correct: boolean;
+  answer: string;
+  explanation: string;
+  reward?: CodeWorldReward;
+};
 type HomeworkFile = {
   name: string;
   type: string;
@@ -344,6 +358,7 @@ type PromotionView = {
   result: string;
   promoted: boolean;
   newTier: string;
+  codeworldReward?: CodeWorldReward | null;
   judge?: {
     passed: number;
     total: number;
@@ -411,6 +426,7 @@ type ArenaMatch = {
     opponentUsed?: number | null;
     opponentAnswer?: string;
     opponentPassed?: string;
+    codeworldReward?: CodeWorldReward | null;
   };
   myAnswer?: {
     passed: number;
@@ -2105,6 +2121,18 @@ export default function Home() {
                         {result.answer}。{result.explanation}
                       </p>
                       {!result.correct && <p>本题已自动加入错题本。</p>}
+                      {result.correct && result.reward && (
+                        <p className="notice">
+                          CodeWorld 萌宠奖励（{levels[result.reward.level ?? question.level] || "分层练习"}）：
+                          +{result.reward.coins} 金币
+                          {result.reward.energy > 0
+                            ? ` · +${result.reward.energy} 体力`
+                            : result.reward.energyCapped
+                              ? " · 体力已满（100）"
+                              : ""}
+                          {result.reward.xp > 0 ? ` · +${result.reward.xp} 经验` : ""}
+                        </p>
+                      )}
                       <Button onClick={loadQuestion} disabled={pending}>
                         继续练习
                       </Button>
@@ -2591,6 +2619,17 @@ export default function Home() {
                             {arena.match.result.star.stars} 星
                           </p>
                         )}
+                        {arena.match.result.codeworldReward && (
+                          <p>
+                            CodeWorld 萌宠奖励：+{arena.match.result.codeworldReward.coins} 金币
+                            {arena.match.result.codeworldReward.energy > 0
+                              ? ` · +${arena.match.result.codeworldReward.energy} 体力`
+                              : " · 体力已满"}
+                            {arena.match.result.codeworldReward.xp > 0
+                              ? ` · +${arena.match.result.codeworldReward.xp} 经验`
+                              : ""}
+                          </p>
+                        )}
                       </div>
                     )}
                     {arena.match.result?.opponentAnswer ? (
@@ -2688,6 +2727,17 @@ export default function Home() {
                               </b>
                               {promoView.result}
                             </p>
+                            {promoView.promoted && promoView.codeworldReward && (
+                              <p>
+                                CodeWorld 萌宠晋级奖励：+{promoView.codeworldReward.coins} 金币
+                                {promoView.codeworldReward.energy > 0
+                                  ? ` · +${promoView.codeworldReward.energy} 体力`
+                                  : " · 体力已满"}
+                                {promoView.codeworldReward.xp > 0
+                                  ? ` · +${promoView.codeworldReward.xp} 经验`
+                                  : ""}
+                              </p>
+                            )}
                           </div>
                         ) : null}
                         {promoView.judge ? (

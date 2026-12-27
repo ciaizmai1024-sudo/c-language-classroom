@@ -103,6 +103,11 @@ export interface CwConfig {
   shop: { id: string; name: string; price: number; kind: string; note: string }[];
   houses: { id: string; name: string; price: number; rewardRate: number; note: string }[];
   actions: { id: string; name: string; item: string | null; needs: Record<string, number> }[];
+  rewards: {
+    practice: { level: number; label: string; coins: number; energy: number; xp: number }[];
+    arena: { coins: number; energy: number; xp: number };
+    promotion: { coins: number; energy: number; xp: number };
+  };
 }
 
 export interface CwCaseResult {
@@ -146,7 +151,14 @@ export interface CwSubmitView {
     lastAttempt: number;
   };
   rewarded: boolean;
-  reward: { coins: number; xp: number; key: string } | null;
+  reward: {
+    coins: number;
+    xp: number;
+    energy: number;
+    energyCapped?: boolean;
+    energyAfter?: number;
+    key: string;
+  } | null;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -242,10 +254,11 @@ export interface TeacherSubmission {
 
 export interface TeacherAuditRow {
   key: string;
-  kind: "task" | "practice" | "hatch";
+  kind: "task" | "practice" | "hatch" | "arena" | "promotion";
   ref: string;
   coins: number;
   xp: number;
+  energy: number;
   created: number;
   name: string;
 }

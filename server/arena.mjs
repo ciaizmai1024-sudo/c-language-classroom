@@ -16,6 +16,7 @@ import { join as pathJoin } from "node:path";
 import { all, get, run } from "./db.mjs";
 import { topics, answerAccepted } from "./questions.mjs";
 import { complete, knowledgeState, DEFAULT_COURSE } from "./workbench.mjs";
+import { tx, awardArenaWin, awardPromotionWin, rewardFor } from "./codeworld.mjs";
 
 export const TIERS = [
   "青铜",
@@ -1192,6 +1193,8 @@ function payload(m, user) {
             : m.ai
               ? "AI 全部通过"
               : "",
+          codeworldReward:
+            m.winner === user.id ? rewardFor("arena", String(m.id), user.id) : null,
         }
       : mine
         ? {
@@ -1336,29 +1339,33 @@ function finalizeTimeout(m) {
   return get("SELECT * FROM arena_matches WHERE id=?", m.id);
 }
 function decide(m, winnerId, note, countLoss = true) {
-  const resultText = note;
-  run(
-    "UPDATE arena_matches SET status='over', ended=?, winner=?, result=? WHERE id=?",
-    Date.now(),
-    winnerId,
-    resultText,
-    m.id,
-  );
-  const players = [m.user_a, m.user_b].filter(Boolean);
-  for (const p of players) {
-    if (p === winnerId)
-      run(
-        "UPDATE arena_ranks SET wins=wins+1, stars=stars+1, updated=? WHERE user_id=?",
-        Date.now(),
-        p,
-      );
-    else if (countLoss)
-      run(
-        "UPDATE arena_ranks SET losses=losses+1, updated=? WHERE user_id=?",
-        Date.now(),
-        p,
-      );
-  }
+  tx(() => {
+    const changed = run(
+      "UPDATE arena_matches SET status='over', ended=?, winner=?, result=? WHERE id=? AND status='play'",
+      Date.now(),
+      winnerId,
+      note,
+      m.id,
+    ).changes;
+    if (!changed) return;
+    const players = [m.user_a, m.user_b].filter(Boolean);
+    for (const p of players) {
+      if (p === winnerId) {
+        run(
+          "UPDATE arena_ranks SET wins=wins+1, stars=stars+1, updated=? WHERE user_id=?",
+          Date.now(),
+          p,
+        );
+        awardArenaWin({ userId: p, matchId: m.id });
+      } else if (countLoss) {
+        run(
+          "UPDATE arena_ranks SET losses=losses+1, updated=? WHERE user_id=?",
+          Date.now(),
+          p,
+        );
+      }
+    }
+  });
 }
 export async function answer(user, data) {
   const m = myOpenMatch(user.id);
@@ -1512,6 +1519,7 @@ function promotionView(p) {
     result: p.status === "over" ? p.result : "",
     promoted: won,
     newTier: won ? TIERS[Math.min(TIERS.length - 1, p.tier + 1)] : "",
+    codeworldReward: won ? rewardFor("promotion", String(p.id), p.user_id) : null,
   };
 }
 export function promotionInfo(user) {
@@ -1597,42 +1605,49 @@ export async function promotionAnswer(user, data) {
   const maxWrong = qs.length - target;
   let status = "play",
     result = "";
+  const nt = Math.min(TIERS.length - 1, p.tier + 1);
   if (correct >= target) {
     status = "over";
-    const nt = Math.min(TIERS.length - 1, p.tier + 1);
     result = `晋级成功：${qs.length} 题里答对了 ${correct} 题（要求对 ${target} 题），段位升为${TIERS[nt]}，星数重置为 1 星。`;
-    run(
-      "UPDATE arena_ranks SET tier=?, stars=1, updated=? WHERE user_id=?",
-      nt,
-      Date.now(),
-      user.id,
-    );
   } else if (wrong > maxWrong) {
     status = "over";
     result = `晋级失败（${qs.length} 题里对 ${correct} 题、错 ${wrong} 题，最多允许错 ${maxWrong} 题），扣 1 星；回去打排位攒够 ${PROMOTION_STARS} 星再来。`;
-    run(
-      "UPDATE arena_ranks SET stars=MAX(0,stars-1), penalty=penalty+1, updated=? WHERE user_id=?",
-      Date.now(),
-      user.id,
-    );
   }
-  run(
-    "UPDATE promotions SET correct=?, wrong=?, status=?, result=?, ended=? WHERE id=?",
-    correct,
-    wrong,
-    status,
-    status === "over" ? result : "",
-    status === "over" ? Date.now() : 0,
-    p.id,
-  );
-  run(
-    "INSERT INTO submissions(user_id,name,title,code,created) VALUES(?,?,?,?,?)",
-    user.id,
-    user.name,
-    `晋级赛 · ${q.title}`,
-    code,
-    Date.now(),
-  );
+  tx(() => {
+    const changed = run(
+      "UPDATE promotions SET correct=?, wrong=?, status=?, result=?, ended=? WHERE id=? AND status='play'",
+      correct,
+      wrong,
+      status,
+      status === "over" ? result : "",
+      status === "over" ? Date.now() : 0,
+      p.id,
+    ).changes;
+    if (!changed) throw bad(409, "这场晋级赛已经结束，请刷新状态。");
+    if (correct >= target) {
+      run(
+        "UPDATE arena_ranks SET tier=?, stars=1, updated=? WHERE user_id=?",
+        nt,
+        Date.now(),
+        user.id,
+      );
+      awardPromotionWin({ userId: user.id, promotionId: p.id });
+    } else if (wrong > maxWrong) {
+      run(
+        "UPDATE arena_ranks SET stars=MAX(0,stars-1), penalty=penalty+1, updated=? WHERE user_id=?",
+        Date.now(),
+        user.id,
+      );
+    }
+    run(
+      "INSERT INTO submissions(user_id,name,title,code,created) VALUES(?,?,?,?,?)",
+      user.id,
+      user.name,
+      `晋级赛 · ${q.title}`,
+      code,
+      Date.now(),
+    );
+  });
   const view = promotionView(get("SELECT * FROM promotions WHERE id=?", p.id));
   view.judge = {
     passed: judged.passed,

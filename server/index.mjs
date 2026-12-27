@@ -1439,6 +1439,7 @@ export const server = http.createServer(async (req, res) => {
             userId: user.id,
             ticketId: ticket.id,
             correct,
+            level: q.level,
           });
           return {
             correct,
@@ -1449,7 +1450,7 @@ export const server = http.createServer(async (req, res) => {
         });
         if (out.reward)
           logLine(
-            `CodeWorld 练习奖励 ${user.id} ${user.name} +${out.reward.coins}金币 +${out.reward.xp}经验`,
+            `CodeWorld 练习奖励 ${user.id} ${user.name} L${out.reward.level} +${out.reward.coins}金币 +${out.reward.energy}体力 +${out.reward.xp}经验`,
           );
         return json(res, out);
       }
@@ -1671,6 +1672,10 @@ export const server = http.createServer(async (req, res) => {
         logLine(
           `排位赛判定 ${user.id} ${user.name} ${view.judge?.passed}/${view.judge?.total}（${view.judge?.stage}）`,
         );
+        if (view.result?.codeworldReward)
+          logLine(
+            `CodeWorld 排位奖励 ${user.id} ${user.name} +${view.result.codeworldReward.coins}金币 +${view.result.codeworldReward.energy}体力 +${view.result.codeworldReward.xp}经验`,
+          );
         return json(res, {
           rank: arena.summary(user),
           match: view,
@@ -1699,6 +1704,10 @@ export const server = http.createServer(async (req, res) => {
         logLine(
           `晋级赛判定 ${user.id} ${user.name} ${promotion.correct}对${promotion.wrong}错（${promotion.status}）`,
         );
+        if (promotion.codeworldReward)
+          logLine(
+            `CodeWorld 晋级奖励 ${user.id} ${user.name} +${promotion.codeworldReward.coins}金币 +${promotion.codeworldReward.energy}体力 +${promotion.codeworldReward.xp}经验`,
+          );
         return json(res, {
           rank: arena.summary(user),
           promotion,
