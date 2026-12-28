@@ -359,5 +359,10 @@ test('构建产物：CodeWorld 模块远小于 2MB，且不进首屏包', (t) =>
   const entryCss = readFileSync(join(DIST, 'assets', css), 'utf8');
   assert.ok(!entryCss.includes('.cw-canvas'), '首屏 CSS 里不该有 CodeWorld 样式');
   const chunk = assets.find((f) => f.startsWith('CodeWorldApp') && f.endsWith('.js'));
-  assert.ok(entryJs.includes(chunk), '首屏只留一个按需加载的引用');
+  const workspace = assets.find((f) => f.startsWith('workspace-') && f.endsWith('.js'));
+  assert.ok(workspace && entryJs.includes(workspace), '登录首屏按需加载工作台');
+  assert.ok(!entryJs.includes(chunk), '登录首屏不直连游戏分包');
+  const workspaceJs = readFileSync(join(DIST, 'assets', workspace), 'utf8');
+  assert.ok(workspaceJs.includes(chunk), '工作台引用独立的游戏分包');
+  assert.ok(!workspaceJs.includes('cw-taskitem'), '工作台不内联游戏代码');
 });

@@ -17,6 +17,14 @@ interface TaskBoardProps {
 }
 
 const EMPTY_TRACE = buildTrace([], 0);
+const KIND_LABEL: Record<CwTask["kind"], string> = {
+  observe: "观察",
+  predict: "预测输出",
+  edit: "改错",
+  blank: "填空",
+  compose: "拼接",
+  free: "综合编写",
+};
 
 export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: TaskBoardProps) {
   const [taskId, setTaskId] = useState(tasks[0]?.id ?? "");
@@ -208,7 +216,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
         <h3>
           {String(task.order).padStart(2, "0")} · {task.title}
           <small>
-            {task.id} · {task.kind} · 奖励 {task.reward.coins} 金币 / {task.reward.xp} 经验
+            {task.topic} · {task.id} · {KIND_LABEL[task.kind] ?? task.kind} · 奖励 {task.reward.coins} 金币 / {task.reward.xp} 经验
             {task.progress?.stale ? " · 题目已更新，进度标记为待重做" : ""}
           </small>
         </h3>
@@ -245,7 +253,9 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
               }}
             />
             <p className="muted cw-hint">
-              语法子集见《教学语言规范》；场景变量只读，不能赋值。代码长度上限 {limits.maxSourceChars} 字。
+              支持 int 声明与赋值、if / else if / else、switch / case / default / break、printf(&quot;%d&quot; / &quot;%%&quot;)。
+              可用动作：feed() 喂食、play() 陪玩、train() 训练、sleep() 睡觉、wake() 唤醒、cheer() 欢呼、clean() 清洁、walk(步数)、turn(方向)。
+              场景变量只读，不能赋值；长度上限 {limits.maxSourceChars} 字。
             </p>
             <div className="cw-actions">
               <button
@@ -473,10 +483,13 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: Ta
             <>
               <p className={view.result.passed ? "cw-pass" : "cw-fail"}>
                 {view.result.passed ? "全部通过" : `通过 ${view.result.passedCases}/${view.result.totalCases} 个用例`}
-                {view.result.reason ? ` · ${view.result.reason}` : ""}
-                {view.result.missingPieces.length
-                  ? ` · 缺少题目要求的片段：${view.result.missingPieces.join(" / ")}`
-                  : ""}
+                {view.result.reason === "missing-keywords"
+                  ? ` · 本题要求使用语法关键字：${view.result.missingPieces.join(" / ")}`
+                  : view.result.reason === "missing-pieces"
+                    ? ` · 缺少题目要求的片段：${view.result.missingPieces.join(" / ")}`
+                    : view.result.reason
+                      ? ` · ${view.result.reason}`
+                      : ""}
               </p>
               {view.rewarded && view.reward && (
                 <p className="cw-reward">

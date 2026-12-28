@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -30,6 +30,7 @@ async function call(path, method = "GET", data, cookie, extra = {}) {
     method,
     headers: {
       "Content-Type": "application/json",
+      "Connection": "close",
       "X-Classroom-Request": "1",
       ...(cookie ? { Cookie: cookie } : {}),
       ...extra,
@@ -89,6 +90,7 @@ async function login(id) {
   assert.match(r.headers.get("set-cookie"), /HttpOnly; SameSite=Strict/);
   return r.headers.get("set-cookie").split(";")[0];
 }
+let modelRequests = 0;
 before(async () => {
   mock = http.createServer(async (req, res) => {
     if (req.headers.authorization !== "Bearer TEST-KEY") {
@@ -96,6 +98,7 @@ before(async () => {
       return res.end();
     }
     if (req.url === "/v1/models") {
+      modelRequests++;
       res.setHeader("Content-Type", "application/json");
       return res.end(JSON.stringify({ data: [{ id: "TEST-QWEN" }] }));
     }
@@ -178,6 +181,21 @@ after(async () => {
   }
   rmSync(dir, { recursive: true, force: true });
 });
+test("并发模型状态检查共用上游探测，模型列表只对教师可见", async () => {
+  const status = async (cookie) => {
+    const response = await call("/api/status", "GET", undefined, cookie);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const before = modelRequests;
+  const [a, b, t] = await Promise.all([status(cookieA), status(cookieB), status(teacher)]);
+  assert.equal(modelRequests - before, 1);
+  assert.equal(a.connected, true);
+  assert.equal(b.models, undefined);
+  assert.deepEqual(t.models, ["TEST-QWEN"]);
+  await status(cookieA);
+  assert.equal(modelRequests - before, 1);
+});
 test("分层规则与知识点题库完整性", () => {
   assert.equal(levelFor([]), 1);
   assert.equal(levelFor([{ correct: 1 }, { correct: 1 }, { correct: 1 }]), 2);
@@ -192,17 +210,18 @@ test("分层规则与知识点题库完整性", () => {
     1,
   );
   assert.equal(levelFor(Array.from({ length: 20 }, () => ({ correct: 1 }))), 3);
-  assert.equal(questions.length, 52);
+  assert.equal(questions.length, 76);
   assert.equal(
     topics.length,
     22,
     "知识点体系应按考纲 22 个知识点排序（当前教学进度到第 4 个）",
   );
+  const EARLY = topics.slice(0, 9); // 青铜→黄金：考纲 1–9 号知识点必须三级都有题
   for (const t of topics.filter((t) => questions.some((q) => q.topic === t))) {
     const pool = questions.filter((q) => q.topic === t);
     for (const level of [1, 2, 3]) {
       const lv = pool.filter((q) => q.level === level);
-      const min = t === "运算与表达式" ? 8 : 0;
+      const min = t === "运算与表达式" ? 8 : EARLY.includes(t) ? 1 : 0;
       assert.ok(lv.length >= min, `${String(t)} 层级 ${level} 题量不足`);
       for (const q of lv) {
         if (q.open) {
@@ -221,6 +240,15 @@ test("分层规则与知识点题库完整性", () => {
             `${String(q.id)} 全角逗号写法被判错`,
           );
           assert.ok(!answerAccepted(q, " "), `${String(q.id)} 空答案被判对`);
+          // 标准答案带英文字母时大小写不能混判（程序输出 K，写 k 不算对）。
+          const flipped = q.answer.replace(/[A-Za-z]/g, (c) =>
+            c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase(),
+          );
+          if (flipped !== q.answer)
+            assert.ok(
+              !answerAccepted(q, flipped),
+              `${String(q.id)} 大小写不能混判：${q.answer} vs ${flipped}`,
+            );
         } else {
           assert.ok(
             q.options.includes(q.answer),
@@ -234,6 +262,71 @@ test("分层规则与知识点题库完整性", () => {
   assert.ok(questions.filter((q) => q.open).length >= 4, "程序阅读题太少");
   assert.equal(normalizeAnswer(" 1，0，3 "), "1,0,3");
   assert.equal(normalizeAnswer("3.250000。"), "3.250000");
+  assert.equal(normalizeAnswer(" k ", true), "k");
+  assert.ok(!answerAccepted({ options: [], answer: "K", alt: [] }, "k"));
+  assert.ok(answerAccepted({ options: [], answer: "K", alt: ["K。"] }, "K。"));
+  // alt 里带字母会让整题走大小写敏感路径，但纯数字写法必须照样判对。
+  const mixed = {
+    options: [],
+    answer: "1,0,3",
+    alt: ["k=1,a=0,b=3"],
+  };
+  assert.ok(answerAccepted(mixed, "1,0,3"));
+  assert.ok(answerAccepted(mixed, "k=1,a=0,b=3"));
+  assert.ok(!answerAccepted(mixed, "K=1,A=0,B=3"));
+  // 选择题走选项精确匹配，大小写写错不判对。
+  const mcq = {
+    options: ['scanf("%d", &n);'],
+    answer: 'scanf("%d", &n);',
+    alt: [],
+  };
+  assert.ok(answerAccepted(mcq, 'scanf("%d", &n);'));
+  assert.ok(!answerAccepted(mcq, 'SCANF("%D", &N);'));
+});
+test("程序阅读题逐题编译实测：标准答案必须能在程序真实输出里找到", () => {
+  const cc = ["cc", "gcc", "clang"].find((c) => {
+    try {
+      execFileSync(c, ["--version"], { stdio: "pipe", timeout: 15000 });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (!cc) return;
+  const STDIN = { io3: "3 5\n", expr27: "k\n" };
+  const built = mkdtempSync(join(tmpdir(), "classroom-bank-"));
+  try {
+    for (const q of questions.filter(
+      (x) => x.open && /printf|puts/.test(x.code),
+    )) {
+      const src = join(built, `${q.id}.c`);
+      writeFileSync(
+        src,
+        `#include <stdio.h>\nint main(void){\n${q.code}\nreturn 0;}\n`,
+      );
+      execFileSync(cc, ["-w", src, "-o", join(built, q.id)], { timeout: 30000 });
+      const out = execFileSync(join(built, q.id), [], {
+        input: STDIN[q.id] ?? "",
+        timeout: 15000,
+      }).toString();
+      const lines = out
+        .replace(/\r/g, "")
+        .split("\n")
+        .filter((l) => l.trim());
+      const candidates = [
+        out.trim(),
+        ...lines,
+        ...lines.flatMap((l) => l.split(/\s+/)),
+        ...lines.flatMap((l) => l.match(/-?\d[\d.]*|[@A-Za-z]/g) ?? []),
+      ];
+      assert.ok(
+        candidates.some((c) => answerAccepted(q, c)),
+        `${q.id} 标准答案 ${JSON.stringify(q.answer)} 在程序输出 ${JSON.stringify(out)} 里找不到`,
+      );
+    }
+  } finally {
+    rmSync(built, { recursive: true, force: true });
+  }
 });
 test("未登录拦截、错误密码、CSRF 与角色保护", async () => {
   assert.equal((await call("/api/conversations")).status, 401);
@@ -807,7 +900,7 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
   );
   assert.equal(s0, 400);
   assert.match(badStart.error, /星/);
-  // 满 10 星 → 答对两题即晋级：升白银、星数重置 1。
+  // 满 10 星 → 青铜只出 2 题，答对 1 题即晋级：升白银、星数重置 1。
   seed("student_a", 10, 0);
   const [, st1] = await data("/api/arena/status", "GET", undefined, cookieA);
   assert.equal(st1.promotionInfo.canStart, true);
@@ -819,9 +912,9 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
   );
   assert.equal(psStatus, 200);
   assert.equal(ps.promotion.status, "play");
-  assert.equal(ps.promotion.total, 3);
+  assert.equal(ps.promotion.total, 2);
   const qs = readQuestions("student_a");
-  assert.equal(qs.length, 3);
+  assert.equal(qs.length, 2);
   // 晋级赛题目必须全部来自本段位（青铜）知识点：1–4 号。
   const BRONZE_TOPICS = [
     "数据表示与处理",
@@ -834,6 +927,22 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
       BRONZE_TOPICS.includes(q.topic),
       `晋级赛出现了非本段位题：${q.topic}`,
     );
+  // 青铜的晋级线：2 题里对 1 题就算过（只允许错 1 题）。
+  assert.equal(ps.promotion.need, 1);
+  // 空模板直接提交：不算答错、也不扣星，本题还能再交。
+  const [tplStatus, tpl] = await data(
+    "/api/arena/promotion/answer",
+    "POST",
+    {
+      promotionId: ps.promotion.id,
+      code: "#include <stdio.h>\n\nint main(void) {\n    // 完成这道题\n    return 0;\n}\n",
+    },
+    cookieA,
+  );
+  assert.equal(tplStatus, 400);
+  assert.match(tpl.error, /还没写/);
+  const [, stTpl] = await data("/api/arena/status", "GET", undefined, cookieA);
+  assert.equal(stTpl.rank.stars, 10, "空模板提交不应扣星");
   const [, r1] = await data(
     "/api/arena/promotion/answer",
     "POST",
@@ -850,17 +959,11 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
     cookieA,
   );
   assert.equal(r2.promotion.correct, 1);
-  const [, r3] = await data(
-    "/api/arena/promotion/answer",
-    "POST",
-    { promotionId: ps.promotion.id, code: qs[2].answer },
-    cookieA,
-  );
-  assert.equal(r3.promotion.status, "over");
-  assert.equal(r3.promotion.promoted, true);
-  assert.equal(r3.promotion.newTier, "白银");
-  assert.equal(r3.rank.tier, "白银");
-  assert.equal(r3.rank.stars, 1);
+  assert.equal(r2.promotion.status, "over");
+  assert.equal(r2.promotion.promoted, true);
+  assert.equal(r2.promotion.newTier, "白银");
+  assert.equal(r2.rank.tier, "白银");
+  assert.equal(r2.rank.stars, 1);
   // 晋级赛代码也进“提交代码”存档。
   const [, subs] = await data("/api/submissions", "GET", undefined, teacher);
   assert.ok(subs.some((s) => s.title.startsWith("晋级赛 · ")));
@@ -915,7 +1018,7 @@ test("晋级赛：满 10 星才能打，答对两题升段重置 1 星，失败�
   );
   assert.equal(ps5Status, 200);
   const secondRound = readQuestions("student_b");
-  assert.equal(secondRound.length, 3);
+  assert.equal(secondRound.length, 2);
   const firstTitles = new Set(firstRound.map((q) => q.title));
   for (const q of secondRound)
     assert.ok(
@@ -1115,6 +1218,76 @@ function makeXlsx(rows) {
   });
 }
 
+test("排位认输接口验证登录、角色、CSRF及参与者", async () => {
+  assert.equal((await call('/api/arena/surrender', 'POST', {matchId:1})).status, 401);
+  assert.equal((await call('/api/arena/surrender', 'POST', {matchId:1}, teacher)).status, 403);
+  assert.equal((await call('/api/arena/surrender', 'POST', {matchId:1}, cookieA, {Origin:'https://evil.example'})).status, 403);
+  // 构造对局使用独立测试库，避免消耗匹配限流额度。
+  const id = Number(execFileSync(process.execPath, ['--input-type=module', '-e', `const {run}=await import('./server/db.mjs'); const q=run("INSERT INTO arena_questions(topic,level,title,description,tests,source,created) VALUES('x',1,'x','x','[]','bank',0)"); const m=run("INSERT INTO arena_matches(user_a,user_b,question_id,status,created) VALUES('student_a','student_b',?,'play',?)",q.lastInsertRowid,Date.now()); console.log(m.lastInsertRowid);`], {env, encoding:'utf8'}).trim());
+  const [, result] = await data('/api/arena/surrender', 'POST', {matchId:id}, cookieA);
+  assert.equal(result.match.status, 'over');
+  const [, other] = await data('/api/arena/status?matchId='+id, 'GET', undefined, cookieB);
+  assert.equal(other.match.result.win, true);
+});
+test("放弃晋级赛接口：登录/角色/CSRF，主动结束扣 1 星且不重复扣", async () => {
+  assert.equal((await call("/api/arena/promotion/leave", "POST", {})).status, 401);
+  assert.equal(
+    (await call("/api/arena/promotion/leave", "POST", {}, teacher)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call("/api/arena/promotion/leave", "POST", {}, cookieA, {
+        Origin: "https://evil.example",
+      })
+    ).status,
+    403,
+  );
+  seedRank("student_a", 10, 0);
+  const [startStatus, start] = await data(
+    "/api/arena/promotion/start",
+    "POST",
+    {},
+    cookieA,
+  );
+  assert.equal(startStatus, 200);
+  assert.equal(start.promotion.status, "play");
+  assert.ok(
+    start.promotion.idleLeft > 0,
+    "晋级赛要下发剩余作答时间，页面才能提醒超时自动放弃",
+  );
+  const [leaveStatus, leave] = await data(
+    "/api/arena/promotion/leave",
+    "POST",
+    {},
+    cookieA,
+  );
+  assert.equal(leaveStatus, 200);
+  assert.equal(leave.promotion.status, "over");
+  assert.match(leave.promotion.result, /放弃/);
+  assert.equal(leave.rank.stars, 9, "放弃按失败同规则扣 1 星");
+  const [again] = await data(
+    "/api/arena/promotion/leave",
+    "POST",
+    {},
+    cookieA,
+  );
+  assert.equal(again, 409, "没有进行中的晋级赛时应拒绝，而不是再扣星");
+  const [, st] = await data("/api/arena/status", "GET", undefined, cookieA);
+  assert.equal(st.rank.stars, 9, "重复放弃不能重复扣星");
+  assert.equal(st.promotionInfo.promotion, null, "结束后不该再返回进行中的晋级赛");
+});
+test("排位赛未结束不再锁死其他页面，退出入口齐全", () => {
+  const src = readFileSync(new URL("../app/workspace.tsx", import.meta.url), "utf8");
+  assert.ok(!src.includes("lockTabs"), "不能用锁页方式把学生困在排位赛页");
+  for (const label of ["取消匹配", "认输", "放弃晋级赛", "回到对局"])
+    assert.ok(src.includes(label), `缺少“${label}”按钮`);
+  assert.ok(
+    /晋级赛超过 20 分钟没有作答会自动按放弃处理/.test(src) ||
+      /晋级赛 20 分钟没有作答会自动按放弃处理/.test(src),
+    "离开本页时要提醒超时自动放弃规则",
+  );
+});
 test("成绩分析：Excel 导入、进退步与名次对比、AI 单人与全班分析、删除考试", async () => {
   const x1 = makeXlsx([
     ["学号", "姓名", "11月2日月考成绩"],
@@ -1207,4 +1380,138 @@ test("成绩分析：Excel 导入、进退步与名次对比、AI 单人与全�
   assert.equal(s7, 200);
   const [, tb3] = await data("/api/teacher/exams", "GET", undefined, teacher);
   assert.equal(tb3.exams.length, 1);
+});
+
+test("管理学生：教师查看学生列表并重置学生密码为 1234567890（撤销旧会话）", async () => {
+  await account("student_reset", "student");
+  const s1 = await login("student_reset");
+  const s2 = await login("student_reset");
+  // 未登录和学生账号不能访问管理接口
+  assert.equal((await call("/api/teacher/students", "GET")).status, 401);
+  assert.equal((await call("/api/teacher/students", "GET", undefined, s1)).status, 403);
+  assert.equal(
+    (
+      await call(
+        "/api/teacher/students/reset-password",
+        "POST",
+        { id: "student_reset" },
+        s1,
+      )
+    ).status,
+    403,
+  );
+  // 缺少 CSRF 头会被拦截
+  assert.equal(
+    (
+      await fetch(base + "/api/teacher/students/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: teacher },
+        body: JSON.stringify({ id: "student_reset" }),
+      })
+    ).status,
+    403,
+  );
+  // 列表仅含学生，不含教师与密码字段，且准确统计活跃会话
+  const [listStatus, students] = await data(
+    "/api/teacher/students",
+    "GET",
+    undefined,
+    teacher,
+  );
+  assert.equal(listStatus, 200);
+  assert.ok(!students.some((u) => u.id === "teacher"));
+  assert.ok(students.every((u) => !("password" in u)));
+  const row = students.find((u) => u.id === "student_reset");
+  assert.ok(row);
+  assert.equal(row.sessions, 2);
+  // 不能重置教师账号、非法学号或不存在学号
+  assert.equal(
+    (
+      await call(
+        "/api/teacher/students/reset-password",
+        "POST",
+        { id: "teacher" },
+        teacher,
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await call(
+        "/api/teacher/students/reset-password",
+        "POST",
+        { id: "missing_student" },
+        teacher,
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await call(
+        "/api/teacher/students/reset-password",
+        "POST",
+        { id: "bad id!" },
+        teacher,
+      )
+    ).status,
+    400,
+  );
+  // 连续尝试触发该学号登录限流后，教师重置密码应同步解除冷却，学生可立即用新密码登录
+  assert.equal(
+    (
+      await call("/api/login", "POST", {
+        id: "student_reset",
+        password: "wrong-password",
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await call("/api/login", "POST", {
+        id: "student_reset",
+        password: "wrong-password",
+      })
+    ).status,
+    429,
+  );
+  // 执行重置：撤销全部旧会话、解除登录冷却，原密码失效，1234567890 可立即登录
+  const [resetStatus, resetBody] = await data(
+    "/api/teacher/students/reset-password",
+    "POST",
+    { id: "student_reset" },
+    teacher,
+  );
+  assert.equal(resetStatus, 200);
+  assert.equal(resetBody.ok, true);
+  assert.equal(resetBody.id, "student_reset");
+  assert.equal(resetBody.revoked, 2);
+  assert.equal((await call("/api/me", "GET", undefined, s1)).status, 401);
+  assert.equal((await call("/api/me", "GET", undefined, s2)).status, 401);
+  const [, afterReset] = await data(
+    "/api/teacher/students",
+    "GET",
+    undefined,
+    teacher,
+  );
+  assert.equal(
+    afterReset.find((u) => u.id === "student_reset").sessions,
+    0,
+  );
+  assert.equal(
+    (
+      await call("/api/login", "POST", {
+        id: "student_reset",
+        password,
+      })
+    ).status,
+    401,
+  );
+  const relogin = await call("/api/login", "POST", {
+    id: "student_reset",
+    password: "1234567890",
+  });
+  assert.equal(relogin.status, 200);
 });

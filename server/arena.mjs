@@ -3,7 +3,7 @@
 //   青铜=1–4 · 白银=5–9 · 铂金=10–13 · 钻石=14–16 · 王者=17–22。
 // 星数不再有 25 星上限，也不自动升段：所有学生都从青铜开始，初始星位按站内使用量折算
 // （练习判对、提交代码、对话、错题、在线运行），排位赛胜利再 +1 星，失败不扣星。
-// 升段靠晋级赛：当前段位满 10 星才能参加，从当前段位知识点题库随机抽 3 题，
+// 升段靠晋级赛：当前段位满 10 星才能参加，从当前段位知识点题库随机抽题（青铜 2 题、其余段位 4–9 题），
 // 答对（代码全部用例通过）2 题即升一段、星数重置为 1 星；失败扣 1 星。
 // 排位赛：AI 优先出题（生成的题必须通过服务端编译验证，否则退回内置编程题库），
 // 题目难度不超过“已学知识点”（knowledge 表；为空时默认到“运算与表达式”）。
@@ -51,11 +51,15 @@ export const TIER_TOPICS = [
 ];
 export const MAX_STARS = 25; // 展示参照：星数本身不再封顶，段位内满 10 星可打晋级赛
 export const PROMOTION_STARS = 10; // 参加晋级赛所需星数
-// 晋级赛题量逐级提升：青铜→白银 3 题，白银→黄金 4 题，黄金→铂金 5 题……以此类推。
-export const PROMO_QUESTIONS = TIERS.map((_, i) => Math.min(9, 3 + i));
-// 需要答对多少算晋级：约 2/3（青铜 3题对2，白银 4题对3，铂金 6题对4，王者 9题对6）。
+// 晋级赛题量：青铜只出 2 题（青铜学生大多手写、不上机，难度先降一档），
+// 白银→黄金 4 题，黄金→铂金 5 题……以此类推。
+export const PROMO_QUESTIONS = TIERS.map((_, i) =>
+  i === 0 ? 2 : Math.min(9, 3 + i),
+);
+// 需要答对多少算晋级：青铜 2题对1（只允许错 1 题），其余约 2/3（白银 4题对3，铂金 6题对4，王者 9题对6）。
 export function promoTarget(tier) {
   const i = Math.min(PROMO_QUESTIONS.length - 1, Math.max(0, tier));
+  if (i === 0) return 1;
   return Math.max(2, Math.round((PROMO_QUESTIONS[i] * 2) / 3));
 }
 const CC = process.env.CC || "cc";
@@ -66,6 +70,8 @@ const PAIR_WINDOW_MS = 5 * 60000;
 // 一局排位赛的时限（从拿到题起算，默认 10 分钟，可用 ARENA_MATCH_MS 调）；
 // 到时未收尾的自动按已提交的判定结算，前端按这个时间显倒计时。
 const FINALIZE_AFTER_MS = Number(process.env.ARENA_MATCH_MS || 10 * 60000);
+// 晋级赛不能因为学生中途离开就一直开着：超过这么久没作答就自动按放弃处理（扣 1 星）。
+const PROMO_IDLE_MS = Number(process.env.ARENA_PROMO_IDLE_MS || 20 * 60000);
 
 function bad(status, message) {
   return Object.assign(Error(message), { status });
@@ -896,7 +902,11 @@ export async function aiQuestionForTier(ctx, tier, avoidTitles = []) {
       {
         role: "user",
         content: `出一道 C 语言编程题，知识范围：${TIER_SCOPE[t]}。
-语法限制：${TIER_GATE[t]}。
+语法限制：${TIER_GATE[t]}。${
+          t === 0
+            ? `
+难度（青铜入门档）：一步计算就能做完——最多 2 个键盘输入（整数或一位小数），输出只有 1 行；不要多步换算，不要考浮点小数位细节。题面里必须写清 scanf 的写法（用空格还是逗号分隔）和一行完整样例输出。`
+            : ""}
 要求：贴近职校学生场景（成绩、宿舍、机房、超市等）；除文件题外输入从键盘读入（scanf，多个数用空格分隔），输出用 printf。题面和描述里不要出现英文双引号（需要引号时用中文引号）；answer 里的 C 代码双引号必须转义为 \\"，否则 JSON 会坏。
 tests 数组给 3 组：in 是键盘输入（多行用 \n），out 是期望输出（逐字符一致）。answer 是能通过全部测试的完整 C 代码。
 不要和这些题重复：${avoid.join("；") || "（无）"}，新题的场景、问法和数值数据必须与它们都明显不同。
@@ -926,7 +936,7 @@ JSON 格式：{"title":"题目名","description":"题面(含输入输出格式�
             tt.out.length < 800 &&
             tt.out.trim(),
         )
-        .slice(0, 3)
+        .slice(0, t === 0 ? 2 : 3)
     : [];
   if (
     !q?.title ||
@@ -1012,6 +1022,12 @@ async function promoMakeQuestions(ctx, tier, want, avoid) {
   }
   if (picked.length < want) {
     let pool = tierBankPool(tier).filter((q) => !used.has(normTitle(q.title)));
+    // 青铜只抽 level 1 入门题（先按难度排），不够时再用本段位其他题补齐。
+    if (tier === 0) {
+      const starter = pool.filter((q) => q.level === 1);
+      if (starter.length)
+        pool = [...starter, ...pool.filter((q) => q.level !== 1)];
+    }
     while (picked.length < want && pool.length) {
       const q = weightedPick(pool, tier);
       used.add(normTitle(q.title));
@@ -1218,7 +1234,11 @@ export async function join(user, ctx) {
   if (user.role !== "student") throw bad(403, "只有学生账号可以参加排位赛。");
   const me = get("SELECT id,name,class FROM users WHERE id=?", user.id);
   const open = myOpenMatch(user.id);
-  if (open) return payload(open, user);
+  if (open) {
+    if (open.status === "play" && Date.now() - open.created >= FINALIZE_AFTER_MS)
+      return payload(finalizeTimeout(open), user);
+    return payload(open, user);
+  }
   if (openPromotion(user.id))
     throw bad(409, "晋级赛进行中，请先完成晋级赛再打排位。");
   const myRank = rankRow(me);
@@ -1292,9 +1312,14 @@ export async function join(user, ctx) {
     user,
   );
 }
-export async function status(user) {
+export async function status(user, matchId) {
   const m = myOpenMatch(user.id);
-  if (!m) return { match: null };
+  if (!m) {
+    const previous = Number.isSafeInteger(Number(matchId)) && Number(matchId) > 0
+      ? get("SELECT * FROM arena_matches WHERE id=? AND status='over' AND (user_a=? OR user_b=?)", Number(matchId), user.id, user.id)
+      : null;
+    return { match: previous ? payload(previous, user) : null };
+  }
   if (m.status === "wait") {
     if (Date.now() - m.created >= WAIT_MS) {
       run(
@@ -1317,24 +1342,23 @@ export async function status(user) {
 }
 function finalizeTimeout(m) {
   const answers = all(
-    "SELECT user_id, passed FROM arena_answers WHERE match_id=?",
-    m.id,
+    "SELECT user_id, passed, total, created FROM arena_answers WHERE match_id=? AND (user_id=? OR user_id=?) ORDER BY created, id",
+    m.id, m.user_a, m.user_b,
   );
-  if (answers.length === 1) {
+  if (answers.length >= 2) {
+    const [a, b] = answers;
+    const ar = a.passed / Math.max(1, a.total), br = b.passed / Math.max(1, b.total);
+    const winner = ar === 0 && br === 0 ? "" : ar >= br ? a.user_id : b.user_id;
+    decide(m, winner, winner ? "时间到，按通过比例及提交先后结算。" : "双方均未通过，本场不计胜负。", !!winner);
+  } else if (answers.length === 1) {
     const a = answers[0];
-    decide(
-      m,
-      a.user_id,
-      a.passed > 0 ? a.user_id : "",
-      `到时间（${Math.round(FINALIZE_AFTER_MS / 60000)} 分钟）对手未提交，先完成并过题的一方获胜。`,
-    );
-  } else if (answers.length === 0) {
-    run(
-      "UPDATE arena_matches SET status='over', ended=?, result=? WHERE id=?",
-      Date.now(),
-      "双方未提交代码，本场不计。",
-      m.id,
-    );
+    const winner = m.ai ? "" : (a.passed > 0 ? a.user_id : "");
+    decide(m, winner, m.ai
+      ? "时间到，未完成对战，本局判负（不扣星）。"
+      : winner ? "时间到，对手未提交，已提交且通过部分题目的一方获胜。"
+      : "时间到，已提交的一方未通过任何题目，本局不计胜负。", !!winner || !!m.ai);
+  } else {
+    decide(m, "", m.ai ? "时间到，未提交，本局判负（不扣星）。" : "时间到，双方未提交，本场不计胜负。", !!m.ai);
   }
   return get("SELECT * FROM arena_matches WHERE id=?", m.id);
 }
@@ -1367,12 +1391,53 @@ function decide(m, winnerId, note, countLoss = true) {
     }
   });
 }
+
+export function surrender(user, data) {
+
+  const id = data?.matchId;
+  if (!Number.isSafeInteger(id) || id <= 0) throw bad(400, "无效的对局编号。");
+  let m = get("SELECT * FROM arena_matches WHERE id=? AND (user_a=? OR user_b=?)", id, user.id, user.id);
+  if (!m) throw bad(404, "对局不存在或不属于你。");
+  if (m.status === "wait") throw bad(409, "匹配中请取消匹配。");
+  if (m.status === "play") {
+    if (Date.now() - m.created >= FINALIZE_AFTER_MS) m = finalizeTimeout(m);
+    else {
+      const winner = m.ai ? "" : (m.user_a === user.id ? m.user_b : m.user_a);
+      decide(m, winner, `${user.name}认输：认输方记负不扣星${winner ? "，对手记胜加1星" : ""}。`);
+      m = get("SELECT * FROM arena_matches WHERE id=?", id);
+    }
+  }
+  return payload(m, user);
+}
+
+// 不依赖浏览器在线；启动后也会处理停机期间过期的对局。
+export function sweepExpired() {
+  const cutoff = Date.now() - FINALIZE_AFTER_MS;
+  // 长期离线的匹配也不能永久占用对局；按照原有规则派 AI 后结算。
+  run("UPDATE arena_matches SET ai=1, user_b='', status='play' WHERE status='wait' AND created<=?", cutoff);
+  for (const m of all("SELECT * FROM arena_matches WHERE status='play' AND created<=?", cutoff)) finalizeTimeout(m);
+  // 长时间不作答的晋级赛同样不能一直挂着，否则学生会以为自己被锁在排位赛页。
+  const pcutoff = Date.now() - PROMO_IDLE_MS;
+  for (const p of all(
+    "SELECT * FROM promotions WHERE status='play' AND COALESCE(NULLIF(last,0),created)<=?",
+    pcutoff,
+  ))
+    settlePromotionAbandon(
+      p,
+      `超过 ${Math.round(PROMO_IDLE_MS / 60000)} 分钟没有作答，本场晋级赛按放弃处理，扣 1 星；回去打排位攒够 ${PROMOTION_STARS} 星再来。`,
+    );
+}
+
 export async function answer(user, data) {
   const m = myOpenMatch(user.id);
   if (!m || m.status === "wait")
     throw bad(409, "还没有开始的一场排位赛，请先点击“参加排位赛”。");
   if (Number(data.matchId) !== m.id)
     throw bad(409, "这场对局已经结束或不属于你，请刷新状态。");
+  if (Date.now() - m.created >= FINALIZE_AFTER_MS) {
+    finalizeTimeout(m);
+    throw bad(409, "对局已超时，请刷新结果。");
+  }
   if (
     get(
       "SELECT id FROM arena_answers WHERE match_id=? AND user_id=?",
@@ -1396,6 +1461,15 @@ export async function answer(user, data) {
     judged = await judge(q, code);
     saved = code;
   }
+  // 编译判题期间可能已经超时、认输或另一次提交完成。
+  const current = get("SELECT * FROM arena_matches WHERE id=?", m.id);
+  if (current.status !== "play") throw bad(409, "对局已经结束，请刷新结果。");
+  if (Date.now() - current.created >= FINALIZE_AFTER_MS) {
+    finalizeTimeout(current);
+    throw bad(409, "对局已超时，请刷新结果。");
+  }
+  if (get("SELECT id FROM arena_answers WHERE match_id=? AND user_id=?", m.id, user.id))
+    throw bad(409, "你这局已经交过了。");
   run(
     "INSERT INTO arena_answers(match_id,user_id,code,passed,total,created) VALUES(?,?,?,?,?,?)",
     m.id,
@@ -1483,10 +1557,33 @@ export async function answer(user, data) {
 // ---------- 晋级赛：满 10 星可打，AI 按本段位知识范围即时出题（不重复），
 // 题量逐级提升（青铜 3 题→王者 9 题），答对约 2/3 升段，超出允许错数直接判失败 ----------
 function openPromotion(userId) {
-  return get(
+  const p = get(
     "SELECT * FROM promotions WHERE user_id=? AND status='play' ORDER BY id DESC LIMIT 1",
     userId,
   );
+  if (p && Date.now() - (p.last || p.created) >= PROMO_IDLE_MS) {
+    settlePromotionAbandon(
+      p,
+      `超过 ${Math.round(PROMO_IDLE_MS / 60000)} 分钟没有作答，本场晋级赛按放弃处理，扣 1 星；回去打排位攒够 ${PROMOTION_STARS} 星再来。`,
+    );
+    return null;
+  }
+  return p;
+}
+function settlePromotionAbandon(p, reason) {
+  const res = run(
+    "UPDATE promotions SET status='over', result=?, ended=? WHERE id=? AND status='play'",
+    reason,
+    Date.now(),
+    p.id,
+  );
+  if (res.changes)
+    run(
+      "UPDATE arena_ranks SET stars=MAX(0,stars-1), penalty=penalty+1, updated=? WHERE user_id=?",
+      Date.now(),
+      p.user_id,
+    );
+  return get("SELECT * FROM promotions WHERE id=?", p.id);
 }
 function promotionView(p) {
   if (!p) return null;
@@ -1516,6 +1613,14 @@ function promotionView(p) {
           source: q.source || "",
         }
       : null,
+    idleLeft:
+      p.status === "play"
+        ? Math.max(
+            0,
+            Math.ceil(((p.last || p.created) + PROMO_IDLE_MS - Date.now()) / 1000),
+          )
+        : 0,
+    idleMs: PROMO_IDLE_MS,
     result: p.status === "over" ? p.result : "",
     promoted: won,
     newTier: won ? TIERS[Math.min(TIERS.length - 1, p.tier + 1)] : "",
@@ -1571,13 +1676,14 @@ export async function promotionStart(user, ctx = {}) {
       `本次凑不满 ${want} 道晋级题（AI 不可用且本段位题库不足：${qs.length}/${want}），请稍后再试，或让老师扩充本段位题库。`,
     );
   run(
-    "INSERT INTO promotions(user_id,tier,status,correct,wrong,questions,created) VALUES(?,?,?,?,?,?,?)",
+    "INSERT INTO promotions(user_id,tier,status,correct,wrong,questions,created,last) VALUES(?,?,?,?,?,?,?,?)",
     user.id,
     r.tier,
     "play",
     0,
     0,
     JSON.stringify(qs),
+    Date.now(),
     Date.now(),
   );
   return promotionView(
@@ -1590,13 +1696,34 @@ export async function promotionAnswer(user, data) {
   if (!code) throw bad(400, "请先粘贴代码，再提交判定。");
   if (code.length > 20000) throw bad(400, "代码请控制在 20000 字以内。");
   const p = openPromotion(user.id);
-  if (!p) throw bad(409, "当前没有进行中的晋级赛，请先点击“开始晋级赛”。");
+  if (!p) {
+    const ended = get(
+      "SELECT * FROM promotions WHERE user_id=? ORDER BY id DESC LIMIT 1",
+      user.id,
+    );
+    if (ended && ended.status === "over" && Number(data.promotionId) === ended.id)
+      throw bad(409, `这场晋级赛已经结束：${ended.result}`);
+    throw bad(409, "当前没有进行中的晋级赛，请先点击“开始晋级赛”。");
+  }
   if (Number(data.promotionId) !== p.id)
     throw bad(409, "这场晋级赛已经结束或不属于你，请刷新状态。");
   const qs = JSON.parse(p.questions);
   const idx = p.correct + p.wrong;
   if (idx >= qs.length) throw bad(409, "这场晋级赛已经到末题，请刷新状态。");
   const q = qs[idx];
+  // 原样粘回模板（只有注释和 return 0）时不算答错、也不扣星：先提醒学生写出来。
+  const bare = code
+    .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\s+/g, "");
+  if (
+    /^(#include<stdio\.h>)?intmain\(void\)\{return0;\}$/.test(bare) ||
+    (/完成这道题/.test(code) &&
+      !/\b(scanf|printf|puts|putchar|getchar|fgets|fputs)\b/.test(code))
+  )
+    throw bad(
+      400,
+      "这道题还没写：照着题面把 scanf 读入和 printf 输出写出来再提交（空模板不算答错，也不扣星，本题还能再交）。",
+    );
   const judged = await judge({ tests: JSON.stringify(q.tests) }, code);
   const pass = judged.passed === judged.total;
   const correct = p.correct + (pass ? 1 : 0);
@@ -1615,12 +1742,13 @@ export async function promotionAnswer(user, data) {
   }
   tx(() => {
     const changed = run(
-      "UPDATE promotions SET correct=?, wrong=?, status=?, result=?, ended=? WHERE id=? AND status='play'",
+      "UPDATE promotions SET correct=?, wrong=?, status=?, result=?, ended=?, last=? WHERE id=? AND status='play'",
       correct,
       wrong,
       status,
       status === "over" ? result : "",
       status === "over" ? Date.now() : 0,
+      Date.now(),
       p.id,
     ).changes;
     if (!changed) throw bad(409, "这场晋级赛已经结束，请刷新状态。");
@@ -1657,6 +1785,19 @@ export async function promotionAnswer(user, data) {
     detail: judged.detail,
   };
   return view;
+}
+// 学生主动结束晋级赛：不写完也不会被锁在排位赛页，按失败同规则扣 1 星。
+export function promotionLeave(user) {
+  if (user.role !== "student") throw bad(403, "只有学生账号可以打晋级赛。");
+  const p = openPromotion(user.id);
+  if (!p || p.status !== "play")
+    throw bad(409, "当前没有进行中的晋级赛。");
+  return promotionView(
+    settlePromotionAbandon(
+      p,
+      `${user.name}主动放弃本场晋级赛（答对 ${p.correct} 题），扣 1 星；回去打排位攒够 ${PROMOTION_STARS} 星再来。`,
+    ),
+  );
 }
 export function leave(user) {
   const m = myOpenMatch(user.id);

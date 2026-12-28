@@ -619,6 +619,11 @@ test("排位赛与晋级赛胜出联动：胜者增加体力与金币，败者�
   assert.equal(a1.xp, a0.xp + ARENA_WIN_REWARD.xp);
   assert.equal(b1.coins, b0.coins, "败者不应增加金币");
   assert.equal(b1.energy, b0.energy, "败者不应增加体力");
+  // cw_a 轮询刚结束的对局状态时，也能看到自己的 CodeWorld 奖励
+  const pollA = await ok(`/api/arena/status?matchId=${matchId}`, "GET", undefined, "cw_a");
+  assert.equal(pollA.match.result.win, true);
+  assert.equal(pollA.match.result.codeworldReward.coins, expectedArenaCoins);
+  assert.equal(pollA.match.result.codeworldReward.energy, ARENA_WIN_REWARD.energy);
 
   // 2) 人机对局胜出：cw_b 单独匹配，等 AI 加入后战胜 AI，拿到排位奖励（cw_b 住纸盒窝 1.0 倍率）
   await ok("/api/arena/join", "POST", {}, "cw_b");

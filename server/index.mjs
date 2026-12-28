@@ -2,6 +2,7 @@ import http from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -728,6 +729,20 @@ async function models(config = activeModelConfig()) {
     );
   return (await r.json()).data?.map((m) => m.id) || [];
 }
+const MODEL_STATUS_TTL = 20_000;
+let modelProbe;
+function cachedModelIds(config) {
+  const previous = modelProbe;
+  if (previous && previous.config.base === config.base &&
+      previous.config.key === config.key && previous.config.model === config.model &&
+      previous.until > Date.now()) return previous.promise;
+  const probe = { config, until: Infinity, promise: null };
+  probe.promise = models(config).finally(() => {
+    probe.until = Date.now() + MODEL_STATUS_TTL;
+  });
+  modelProbe = probe;
+  return probe.promise;
+}
 function security(req, res) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -1065,7 +1080,7 @@ export const server = http.createServer(async (req, res) => {
       if (path === "/api/status" && req.method === "GET") {
         const config = activeModelConfig();
         try {
-          const ids = await models(config);
+          const ids = await cachedModelIds(config);
           const selected = config.model || (ids.length === 1 ? ids[0] : "");
           return json(res, {
             connected: true,
@@ -1120,6 +1135,7 @@ export const server = http.createServer(async (req, res) => {
           db.exec("ROLLBACK");
           throw e;
         }
+        modelProbe = undefined;
         return json(res, { ok: true }, 201);
       }
       if (
@@ -1137,6 +1153,7 @@ export const server = http.createServer(async (req, res) => {
           d.isDefault ? 1 : 0,
           id,
         );
+        modelProbe = undefined;
         return json(res, { ok: true });
       }
       if (
@@ -1148,6 +1165,7 @@ export const server = http.createServer(async (req, res) => {
           "DELETE FROM model_configs WHERE id=?",
           Number(path.split("/").pop()),
         );
+        modelProbe = undefined;
         return json(res, { ok: true });
       }
       if (path === "/api/homework" && req.method === "GET")
@@ -1499,6 +1517,50 @@ export const server = http.createServer(async (req, res) => {
           ),
         });
       }
+      if (path === "/api/teacher/students" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(
+          res,
+          all(
+            `SELECT u.id,u.name,u.class,
+               (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires>?) sessions
+             FROM users u WHERE u.role='student' ORDER BY u.class, u.id`,
+            Date.now(),
+          ),
+        );
+      }
+      if (
+        path === "/api/teacher/students/reset-password" &&
+        req.method === "POST"
+      ) {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        limited(`reset-pw:${user.id}`, 60, 60000);
+        const d = await body(req);
+        const sid = str(d.id, 32).trim();
+        if (!sid || !/^[A-Za-z0-9_-]{2,32}$/.test(sid))
+          throw error(400, "学号格式不正确。");
+        const target = get(
+          "SELECT id,name,class,role FROM users WHERE id=?",
+          sid,
+        );
+        if (!target || target.role !== "student")
+          throw error(404, "未找到该学生账号。");
+        const hashed = await passwordHash("1234567890");
+        const revoked = codeworld.tx(() => {
+          run("UPDATE users SET password=? WHERE id=? AND role='student'", hashed, target.id);
+          return run("DELETE FROM sessions WHERE user_id=?", target.id).changes;
+        });
+        limits.delete(`login:${target.id}`);
+        logLine(
+          `教师重置密码 ${user.id} -> ${target.id} ${target.name}（撤销 ${revoked} 个会话）`,
+        );
+        return json(res, {
+          ok: true,
+          id: target.id,
+          name: target.name,
+          revoked,
+        });
+      }
       if (path === "/api/teacher/run-logs" && req.method === "GET") {
         if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
         const who = url.searchParams.get("user");
@@ -1646,9 +1708,10 @@ export const server = http.createServer(async (req, res) => {
       }
       if (path === "/api/arena/status" && req.method === "GET") {
         if (user.role !== "student") throw error(403, "排位赛面向学生账号。");
+        const state = await arena.status(user, url.searchParams.get("matchId"));
         return json(res, {
           rank: arena.summary(user),
-          ...(await arena.status(user)),
+          ...state,
           promotionInfo: arena.promotionInfo(user),
         });
       }
@@ -1682,6 +1745,11 @@ export const server = http.createServer(async (req, res) => {
           promotionInfo: arena.promotionInfo(user),
         });
       }
+      if (path === "/api/arena/surrender" && req.method === "POST") {
+        if (user.role !== "student") throw error(403, "排位赛面向学生账号。");
+        const match = arena.surrender(user, await body(req));
+        return json(res, { rank: arena.summary(user), match, promotionInfo: arena.promotionInfo(user) });
+      }
       if (path === "/api/arena/promotion/start" && req.method === "POST") {
         if (user.role !== "student") throw error(403, "排位赛面向学生账号。");
         limited(`promo:${user.id}`, 6, 60000, "晋级赛请求较多，请稍候再试。");
@@ -1708,6 +1776,16 @@ export const server = http.createServer(async (req, res) => {
           logLine(
             `CodeWorld 晋级奖励 ${user.id} ${user.name} +${promotion.codeworldReward.coins}金币 +${promotion.codeworldReward.energy}体力 +${promotion.codeworldReward.xp}经验`,
           );
+        return json(res, {
+          rank: arena.summary(user),
+          promotion,
+          promotionInfo: arena.promotionInfo(user),
+        });
+      }
+      if (path === "/api/arena/promotion/leave" && req.method === "POST") {
+        if (user.role !== "student") throw error(403, "排位赛面向学生账号。");
+        const promotion = arena.promotionLeave(user);
+        logLine(`晋级赛放弃 ${user.id} ${user.name}`);
         return json(res, {
           rank: arena.summary(user),
           promotion,
@@ -1757,7 +1835,7 @@ export const server = http.createServer(async (req, res) => {
       }
       if (path === "/api/codeworld/tasks" && req.method === "GET")
         return json(res, { tasks: codeworld.listTasks(user) });
-      if (/^\/api\/codeworld\/tasks\/cw-if-\d{2}$/.test(path) && req.method === "GET")
+      if (/^\/api\/codeworld\/tasks\/cw-(?:if|sw)-\d{2}$/.test(path) && req.method === "GET")
         return json(res, { task: codeworld.getTask(user, path.split("/").pop()) });
       if (path === "/api/codeworld/tasks/submit" && req.method === "POST") {
         const d = await body(req);
@@ -1850,7 +1928,10 @@ export const server = http.createServer(async (req, res) => {
     }
     if (req.method !== "GET" && req.method !== "HEAD")
       throw error(405, "请求方法错误。");
-    const root = resolve("dist-local");
+    const deployed = process.env.CLASSROOM_DEPLOY_DIST;
+    const root = deployed && existsSync(join(deployed, "index.html"))
+      ? resolve(deployed)
+      : resolve("dist-local");
     const hashedAsset = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(path);
     let file = resolve(root, "." + decodeURIComponent(path));
     if (file !== root && !file.startsWith(root + sep))
@@ -1898,6 +1979,9 @@ export const server = http.createServer(async (req, res) => {
 });
 server.requestTimeout = 30000;
 server.headersTimeout = 10000;
+const arenaSweep = () => { try { arena.sweepExpired(); } catch (e) { console.error("排位赛超时结算失败", e); } };
+arenaSweep();
+setInterval(arenaSweep, 5000).unref();
 server.listen(PORT, HOST, () =>
   console.log(`C 语言学习室: http://${HOST}:${server.address().port}`),
 );
