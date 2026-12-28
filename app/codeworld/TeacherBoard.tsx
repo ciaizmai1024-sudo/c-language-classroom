@@ -110,7 +110,7 @@ export function TeacherBoard({ config, onError, onNotice }: TeacherBoardProps) {
               <th>学生 / 已领宠物</th>
               <th>CodeWorld</th>
               <th>课堂模式</th>
-              <th>开放到第几课</th>
+              <th>开放到第几课（课堂目标）</th>
               <th>最后修改</th>
             </tr>
           </thead>

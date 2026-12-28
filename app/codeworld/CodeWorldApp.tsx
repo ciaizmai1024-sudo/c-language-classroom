@@ -3,7 +3,7 @@
 // 所有状态、金币、道具、进化、奖励都只认 /api/codeworld/* 的返回值；界面不自己算账。
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./codeworld.css";
-import { codeworldApi, type CwConfig, type CwSave, type CwTask } from "./api";
+import { codeworldApi, type CwConfig, type CwSave, type CwTask, type LearningView } from "./api";
 import { PetCanvas, type PetPose } from "./PetCanvas";
 import { PET_FX_MS, fxAfterAction, poseForSave, statHint } from "./petPose.mjs";
 import { TaskBoard } from "./TaskBoard";
@@ -11,14 +11,17 @@ import { TeacherBoard } from "./TeacherBoard";
 
 interface CodeWorldAppProps {
   user: { id: string; name: string; role: string };
+  onPractice?: (topic: string) => void;
+  onArena?: () => void;
 }
 
 type Panel = "pet" | "tasks" | "shop" | "teacher";
 
-export function CodeWorldApp({ user }: CodeWorldAppProps) {
+export function CodeWorldApp({ user, onPractice, onArena }: CodeWorldAppProps) {
   const [config, setConfig] = useState<CwConfig | null>(null);
   const [save, setSave] = useState<CwSave | null>(null);
   const [tasks, setTasks] = useState<CwTask[]>([]);
+  const [initialTaskId, setInitialTaskId] = useState<string | undefined>(undefined);
   const [panel, setPanel] = useState<Panel>(user.role === "teacher" ? "teacher" : "pet");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -226,6 +229,22 @@ export function CodeWorldApp({ user }: CodeWorldAppProps) {
               },
             )
           }
+          onLearningPath={(path) => void call(() => codeworldApi.learningPath(path), v => {
+            setSave(v.save);
+            setNotice("成长方向已保存，已有技能和金币都保留。");
+          })}
+          onLearningTask={(taskId) => {
+            setInitialTaskId(taskId);
+            if (tasks.length) setPanel("tasks");
+            else void call(() => codeworldApi.tasks(), v => { setTasks(v.tasks); setPanel("tasks"); });
+          }}
+          onPractice={onPractice}
+          onArena={onArena}
+          onDemo={(pose) => {
+            setFx(pose as PetPose);
+            if (fxTimer.current !== null) window.clearTimeout(fxTimer.current);
+            fxTimer.current = window.setTimeout(() => setFx(null), PET_FX_MS);
+          }}
           onRefresh={() =>
             void call(
               () => codeworldApi.save(),
@@ -247,9 +266,18 @@ export function CodeWorldApp({ user }: CodeWorldAppProps) {
           {save && (
             <TaskBoard
               tasks={tasks}
+              initialTaskId={initialTaskId}
               save={save}
               limits={config.limits}
-              onSaved={(s) => setSave(s)}
+              onSaved={(s) => {
+                const before = new Set(save.learning?.skills.filter(k => k.unlocked).map(k => k.id) ?? []);
+                const newly = s.learning?.skills.filter(k => k.unlocked && !before.has(k.id)) ?? [];
+                setSave(s);
+                if (newly.length) {
+                  setNotice(`新技能解锁：${newly.map(k => k.name).join("、")}！回到萌宠页试试技能演示。`);
+                  showFx("evolve");
+                }
+              }}
               onTasks={(t) => setTasks(t)}
               onError={setError}
             />
@@ -300,6 +328,11 @@ function PetRoom({
   onAct,
   onEvolve,
   onRefresh,
+  onLearningPath,
+  onLearningTask,
+  onPractice,
+  onArena,
+  onDemo,
   onMode,
   onPause,
 }: {
@@ -316,6 +349,11 @@ function PetRoom({
   onAct: (action: string) => void;
   onEvolve: () => void;
   onRefresh: () => void;
+  onLearningPath: (path: string) => void;
+  onLearningTask: (taskId: string) => void;
+  onPractice?: (topic: string) => void;
+  onArena?: () => void;
+  onDemo: (pose: string) => void;
   onMode: (m: "fps30" | "static") => void;
   onPause: () => void;
 }) {
@@ -408,6 +446,7 @@ function PetRoom({
 
   return (
     <div className="cw-petroom">
+      <div className="cw-carecol">
       <section className="cw-stagecol">
         <PetCanvas
           species={save.species}
@@ -521,11 +560,11 @@ function PetRoom({
         </button>
         <h4>提升体力与金币（课堂联动）</h4>
         <p className="muted">
-          分层练习答对：
+          分层练习首次答对（纠错也算）：
           {config.rewards.practice
             .map((r) => `${r.label} +${r.coins}金币/+${r.energy}体力`)
             .join(" · ")}
-          。
+          。已通过同题可继续复习；间隔至少7天后答对获得少量复习奖，其他重复不发奖。
         </p>
         <p className="muted">
           排位赛胜出：每局 +{config.rewards.arena.coins}金币 / +{config.rewards.arena.energy}体力；
@@ -533,8 +572,66 @@ function PetRoom({
           （金币享房屋倍率，体力上限 100）。
         </p>
       </section>
+      </div>
+      {save.learning && <GrowthBoard learning={save.learning} busy={busy || !config.enabled}
+        onPath={onLearningPath} onTask={onLearningTask} onPractice={onPractice} onArena={onArena}
+        onDemo={onDemo} />}
     </div>
   );
+}
+
+function GrowthBoard({ learning, busy, onPath, onTask, onPractice, onArena, onDemo }: {
+  learning: LearningView; busy: boolean; onPath: (path: string) => void;
+  onTask: (taskId: string) => void; onPractice?: (topic: string) => void;
+  onArena?: () => void; onDemo: (pose: string) => void;
+}) {
+  const unlocked = learning.skills.filter(k => k.unlocked).length;
+  return <section className="cw-growth" aria-label="学习成长技能树">
+    <h4>✨ 学习成长 · {unlocked}/{learning.skills.length} 项技能</h4>
+    <p className="muted">掌握新知识，宠物就能解锁新技能。方向随时可选，进度不清零。</p>
+    <div className="cw-growth-stats">
+      <span>不同题目答对 {learning.uniqueCorrect}</span>
+      <span>成功纠错 {learning.corrected}</span>
+      <span>编程挑战 {learning.passedTasks}</span>
+    </div>
+    <h5>选择成长方向</h5>
+    <div className="cw-paths">
+      {learning.paths.map(p => <button key={p.id} type="button" className={learning.path === p.id ? "cw-btn cw-btn-on" : "cw-btn"}
+        aria-pressed={learning.path === p.id} disabled={busy} onClick={() => onPath(p.id)}>
+        {p.icon} {p.name}<small>{p.note}</small><small>专属技能：{p.capstone.name} · {p.capstone.unlocked ? "已达成" : "待解锁"}</small>
+      </button>)}
+    </div>
+    {learning.paths.filter(p => p.id === learning.path).map(p => <div className="cw-goal" key={p.id}>
+      <strong>{p.icon} 专属技能 · {p.capstone.name}</strong>
+      <p>需要：{p.capstone.requires.join(" + ")} · {p.capstone.unlocked ? "已解锁" : "继续挑战"}</p>
+      {p.capstone.unlocked && <button type="button" className="cw-btn" onClick={() => onDemo(p.capstone.pose)}>演示专属技能</button>}
+    </div>)}
+    {learning.goal && <div className="cw-goal">
+      <strong>课堂目标 · 第 {learning.goal.order} 课</strong>
+      <p>{learning.goal.title} · {learning.goal.completed ? "已完成 🎉" : "等待你的代码"}</p>
+      <button type="button" className="cw-btn cw-btn-primary" disabled={busy} onClick={() => onTask(learning.goal!.taskId)}>
+        {learning.goal.completed ? "复习任务" : "开始课堂任务"}
+      </button>
+      <small>首次通过按任务发奖。重复练习不重复领奖。</small>
+    </div>}
+    <div className="cw-skilltree">
+      {learning.skills.map(skill => <article className={`cw-skill ${skill.unlocked ? "cw-skill-unlocked" : ""}`} key={skill.id}>
+        <strong>{skill.icon} {skill.name}</strong> <span>{skill.unlocked ? "已解锁" : `${skill.done}/${skill.total}`}</span>
+        <p>{skill.topic}</p>
+        <progress value={skill.done} max={skill.total} aria-label={`${skill.name}进度`} />
+        <details><summary>解锁条件</summary><ul>{skill.requirements.map(r => <li key={r.label}>
+          {r.label} · {r.current}/{r.required}{!r.open && "（待教师开放）"}
+        </li>)}</ul></details>
+        {skill.unlocked ? <button type="button" className="cw-btn" onClick={() => onDemo(skill.pose)}>技能演示（不消耗道具）</button>
+          : skill.nextTask ? <button type="button" className="cw-btn" disabled={busy} onClick={() => onTask(skill.nextTask!)}>去编程</button>
+          : skill.nextPractice && onPractice ? <button type="button" className="cw-btn" disabled={busy} onClick={() => onPractice(skill.nextPractice!)}>去练习 {skill.nextPractice}</button>
+          : <small>等教师开放新课后继续。</small>}
+      </article>)}
+    </div>
+    <p className="muted">下一章：{learning.upcoming.join("、")} · 尚未开放，不影响当前成长。</p>
+    {onArena && <div className="cw-goal"><strong>🤝 知识切磋</strong><p>通过答题或编程参加现有排位赛，胜出获得养成奖励；宠物不会因失利失去技能。</p>
+      <button type="button" className="cw-btn" disabled={busy} onClick={onArena}>进入排位赛</button></div>}
+  </section>;
 }
 
 function ShopBoard({

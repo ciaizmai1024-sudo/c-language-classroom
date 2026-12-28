@@ -26,6 +26,7 @@ import {
 } from "../lib/codeworld/game.mjs";
 import { GRADE_LIMITS, TASKS, TASK_SET_VERSION, publicTask } from "../lib/codeworld/tasks.mjs";
 import { LANGUAGE_TAG, gradeSubmission } from "../lib/codeworld/grader.mjs";
+import { PATHS, REVIEW_REWARD, learningView, practiceRewardKind } from "../lib/codeworld/learning.mjs";
 
 export { TASK_SET_VERSION as taskRev, LANGUAGE_TAG };
 
@@ -173,6 +174,44 @@ function sleepAvailableAt(userId, now) {
   return last ? last.created + SLEEP_COOLDOWN_MS : null;
 }
 
+function learningFor(userId) {
+  const counts = Object.fromEntries(all(
+    "SELECT topic, COUNT(DISTINCT question_id) n FROM attempts WHERE user_id=? AND correct=1 GROUP BY topic", userId,
+  ).map(r => [r.topic, r.n]));
+  // Current-revision successful formal submissions, not a sticky passed flag.
+  const passed = new Set(all(
+    "SELECT DISTINCT task_id FROM codeworld_submissions WHERE user_id=? AND passed=1 AND task_rev=?",
+    userId, TASK_SET_VERSION,
+  ).map(r => r.task_id));
+  const path = get(
+    "SELECT detail FROM codeworld_action_log WHERE user_id=? AND action='learning-path' ORDER BY id DESC LIMIT 1",
+    userId,
+  )?.detail ?? null;
+  const corrected = get(
+    `SELECT COUNT(*) n FROM (
+       SELECT question_id FROM attempts WHERE user_id=? GROUP BY question_id
+       HAVING MIN(CASE WHEN correct=0 THEN id END) < MIN(CASE WHEN correct=1 THEN id END)
+     )`, userId,
+  ).n;
+  return learningView({ path, counts, passed, taskList: TASKS, access: classAccess(classOf(userId)),
+    evidenceTotals: { uniqueCorrect: Object.values(counts).reduce((a,b)=>a+b,0), corrected, passedTasks: passed.size } });
+}
+
+export function selectLearningPath(user, path) {
+  requireOpen(user);
+  if (!PATHS.some(p => p.id === path)) fail(400, "请选择已有的成长方向。");
+  return tx(() => {
+    const s = saveRow(user.id);
+    if (!s?.hatched) fail(409, "先孵化宠物。");
+    const last = get("SELECT detail FROM codeworld_action_log WHERE user_id=? AND action='learning-path' ORDER BY id DESC LIMIT 1", user.id);
+    if (last?.detail !== path) run(
+      "INSERT INTO codeworld_action_log(user_id,action,item,detail,coins_delta,xp_delta,created) VALUES(?,?,?,?,?,?,?)",
+      user.id, "learning-path", "", path, 0, 0, Date.now(),
+    );
+    return publicSave(user.id);
+  });
+}
+
 export function publicSave(userId) {
   const s = saveRow(userId);
   if (!s) return null;
@@ -202,6 +241,7 @@ export function publicSave(userId) {
     canEvolve:
       s.stage < MAX_STAGE && !!nextStage && s.level >= nextStage.level && s.coins >= nextStage.coins,
     inventory: inventory(s.user_id),
+    learning: s.hatched ? learningFor(userId) : null,
     created: s.created,
     updated: s.updated,
     lastSeen: s.last_seen,
@@ -630,8 +670,7 @@ export function submitTask(user, taskId, code, { log = true } = {}) {
         now,
         house: s.house,
       });
-      if (reward)
-        run(
+      run(
           "UPDATE codeworld_task_progress SET first_passed=? WHERE user_id=? AND task_id=? AND first_passed=0",
           now,
           user.id,
@@ -671,28 +710,27 @@ export function submitTask(user, taskId, code, { log = true } = {}) {
 }
 
 /** 分层练习联动：与消费票、写 attempts 同一个事务；按票幂等，按题目层级加金币、体力与经验。 */
-export function awardPractice({ userId, ticketId, correct, level = 1, class: cls }) {
+export function awardPractice({ userId, ticketId, correct, level = 1, class: cls, priorCorrectAt, hadWrong, now }) {
   if (!correct) return null;
   if (!classAccess(cls ?? classOf(userId)).enabled) return null;
-  if (!saveRow(userId)) return null;
+  if (!saveRow(userId)?.hatched) return null;
+  const reason = practiceRewardKind(priorCorrectAt, hadWrong, now);
+  if (reason === "repeat") return null;
   const tier = practiceRewardForLevel(level);
+  const amount = reason === "review" ? REVIEW_REWARD : tier;
   const reward = grantReward({
-    userId,
-    kind: "practice",
-    ref: ticketId,
-    coins: tier.coins,
-    xp: tier.xp,
-    energy: tier.energy,
-    now: Date.now(),
+    userId, kind: "practice", ref: ticketId, coins: amount.coins, xp: amount.xp, energy: amount.energy, now,
+    // Spaced review has a fixed reward; legacy house bonuses remain for new questions.
+    ...(reason === "review" ? { house: "nest" } : {}),
   });
-  return reward ? { ...reward, level: tier.level } : null;
+  return reward ? { ...reward, level: tier.level, reason } : null;
 }
 
 /** 排位赛胜出联动：与定局写 arena_matches / arena_ranks 同事务，按对局 ID 幂等。 */
 export function awardArenaWin({ userId, matchId, class: cls }) {
   if (!userId || !matchId) return null;
   if (!classAccess(cls ?? classOf(userId)).enabled) return null;
-  if (!saveRow(userId)) return null;
+  if (!saveRow(userId)?.hatched) return null;
   return grantReward({
     userId,
     kind: "arena",
@@ -708,7 +746,7 @@ export function awardArenaWin({ userId, matchId, class: cls }) {
 export function awardPromotionWin({ userId, promotionId, class: cls }) {
   if (!userId || !promotionId) return null;
   if (!classAccess(cls ?? classOf(userId)).enabled) return null;
-  if (!saveRow(userId)) return null;
+  if (!saveRow(userId)?.hatched) return null;
   return grantReward({
     userId,
     kind: "promotion",

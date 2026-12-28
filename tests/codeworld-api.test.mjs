@@ -712,3 +712,67 @@ test("班级关掉后学生进不来，但存档和数据都不丢", async () =>
   assert.equal(t.students.length, 2);
   assert.ok(t.students.every((s) => s.has_save === 1));
 });
+
+test("学习技能树：选择路线、真实任务解锁、课堂目标、换路线不损失存档", async () => {
+  const before = (await ok("/api/codeworld/save", "GET", undefined, "cw_b")).save;
+  const [invalid] = await api("/api/codeworld/pet/learning-path","POST",{path:"invalid"},"cw_b");
+  assert.equal(invalid,400);
+  const [teacher] = await api("/api/codeworld/pet/learning-path","POST",{path:"keeper"},"cw_teacher");
+  assert.equal(teacher,403);
+  const chosen = (await ok("/api/codeworld/pet/learning-path","POST",{path:"keeper",userId:"cw_a"},"cw_b")).save;
+  assert.equal(chosen.learning.path,"keeper");
+  for (const field of ["xp","coins","stage","energy","hunger","mood","petName"]) assert.equal(chosen[field],before[field], field);
+  assert.notEqual((await ok("/api/codeworld/save","GET",undefined,"cw_a")).save.learning.path, "keeper");
+  await ok("/api/codeworld/teacher/classes","POST",{class:CLASS,enabled:true,classroomMode:true,maxOrder:9},"cw_teacher");
+  const goal = (await ok("/api/codeworld/save","GET",undefined,"cw_b")).save.learning;
+  assert.equal(goal.goal.taskId,"cw-if-09");
+  assert.equal(goal.skills.find(s=>s.id==="switch").nextTask,null);
+  assert.ok(!goal.skills.find(s=>s.id==="if").unlocked);
+  for (const id of ["cw-if-01","cw-if-02","cw-if-03","cw-if-04","cw-if-09"]) {
+    const result=await ok("/api/codeworld/tasks/submit","POST",{taskId:id,code:task(id).solution},"cw_b");
+    assert.equal(result.result.passed,true,id);
+  }
+  const passed=(await ok("/api/codeworld/save","GET",undefined,"cw_b")).save;
+  assert.equal(passed.learning.skills.find(s=>s.id==="if").unlocked,true);
+  assert.equal(passed.learning.goal.completed,true);
+  const switched=(await ok("/api/codeworld/pet/learning-path","POST",{path:"strategist"},"cw_b")).save;
+  assert.equal(switched.learning.path,"strategist");
+  assert.equal(switched.learning.skills.find(s=>s.id==="if").unlocked,true);
+  assert.equal(switched.coins,passed.coins);
+  assert.equal(switched.xp,passed.xp);
+  await ok("/api/codeworld/teacher/classes","POST",{class:CLASS,enabled:true,classroomMode:false,maxOrder:0},"cw_teacher");
+});
+
+test("学习奖励：不同票据的同题不刷奖、错题首次纠正、七天间隔复习", async () => {
+  const question = bank.get("cw-data-01");
+  const other = bank.get("cw-data-02");
+  // 每张票均由真实 GET 接口发放；临时测试库固定题号，验证独立票据不等于不同题目。
+  const submit = async (q, answer) => {
+    const ticket = await ok("/api/practice?topic="+encodeURIComponent(q.topic),"GET",undefined,"cw_b");
+    sql("UPDATE tickets SET question_id=? WHERE id=? AND user_id=?",q.id,ticket.ticket,"cw_b");
+    return ok("/api/practice","POST",{ticket:ticket.ticket,answer},"cw_b");
+  };
+  const first = await submit(question, question.answer);
+  assert.equal(first.reward.reason,"first");
+  const firstSave = (await ok("/api/codeworld/save","GET",undefined,"cw_b")).save;
+  const duplicate=await submit(question,question.answer);
+  assert.equal(duplicate.correct,true); assert.equal(duplicate.reward,undefined); assert.equal(duplicate.practiceReview,true);
+  const repeatSave = (await ok("/api/codeworld/save","GET",undefined,"cw_b")).save;
+  assert.equal(repeatSave.coins, firstSave.coins); assert.equal(repeatSave.xp,firstSave.xp);
+  assert.equal(repeatSave.learning.uniqueCorrect,firstSave.learning.uniqueCorrect);
+  const wrong=await submit(other,other.options.find(a=>a!==other.answer));
+  assert.equal(wrong.correct,false); assert.equal(wrong.reward,undefined);
+  const corrected=await submit(other,other.answer);
+  assert.equal(corrected.reward.reason,"corrected");
+  assert.equal(corrected.reward.xp,PRACTICE_REWARDS[other.level].xp);
+  const now=Date.now();
+  sql("UPDATE attempts SET created=? WHERE user_id=? AND question_id=? AND correct=1", now-8*86400000,"cw_b",question.id);
+  const review=await submit(question,question.answer);
+  assert.equal(review.reward.reason,"review");
+  assert.equal(review.reward.coins,2);
+  assert.equal(review.reward.xp,3);
+  const again=await submit(question,question.answer);
+  assert.equal(again.reward,undefined);
+  const current=(await ok("/api/codeworld/save","GET",undefined,"cw_b")).save;
+  assert.equal(current.learning.corrected,firstSave.learning.corrected+1);
+});

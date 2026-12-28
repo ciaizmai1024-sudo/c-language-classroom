@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { TASKS } from '../lib/codeworld/tasks.mjs';
 
 const scenarios = process.argv.slice(2).map(Number);
 if (!scenarios.length || scenarios.some((n) => !Number.isInteger(n) || n < 1 || n > 100))
@@ -92,11 +93,13 @@ async function scenario(count) {
     await cw('config', 'GET', 'config', null, (v) => assert.equal(v.enabled, true));
     await cw('pick egg', 'POST', 'save/egg', () => ({ species: 'huoli' }), (v) => assert.equal(v.save.species, 'huoli'));
     await cw('hatch', 'POST', 'save/hatch', (a) => ({ name: a.id }), (v, a) => assert.equal(v.save.petName, a.id));
-    await cw('tasks', 'GET', 'tasks', null, (v) => assert.equal(v.tasks.length, 24));
+    await cw('learning path', 'POST', 'pet/learning-path', (_a, i) => ({ path: ['keeper','explorer','strategist'][i % 3] }),
+      (v, a) => { assert.equal(v.save.petName, a.id); assert.ok(v.save.learning.path); assert.equal(v.save.learning.skills.length, 5); });
+    await cw('tasks', 'GET', 'tasks', null, (v) => assert.equal(v.tasks.length, TASKS.length));
     const submit = () => ({ taskId: 'cw-if-01', code: 'if (food < 3) feed();' });
     await cw('grade', 'POST', 'tasks/submit', submit, (v) => { assert.equal(v.result.passed, true); assert.equal(v.rewarded, true); });
     await cw('grade replay', 'POST', 'tasks/submit', submit, (v) => { assert.equal(v.result.passed, true); assert.equal(v.rewarded, false); });
-    await cw('restore', 'GET', 'save', null, (v, a) => assert.equal(v.save.petName, a.id));
+    await cw('restore', 'GET', 'save', null, (v, a) => { assert.equal(v.save.petName, a.id); assert.equal(v.save.learning.passedTasks, 1); });
     const endRssKiB = rss();
     console.log(JSON.stringify({ concurrentStudents: count, idleRssKiB, peakSampledRssKiB: Math.max(peakRssKiB, endRssKiB), endRssKiB, rssSampleIntervalMs: 75, phases }, null, 2));
   } finally {
@@ -111,3 +114,4 @@ async function scenario(count) {
 }
 
 for (const count of scenarios) await scenario(count);
+

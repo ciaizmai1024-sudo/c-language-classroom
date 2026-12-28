@@ -9,6 +9,7 @@ import type { ExecEvent } from "../../lib/codeworld/interpreter.mjs";
 
 interface TaskBoardProps {
   tasks: CwTask[];
+  initialTaskId?: string;
   save: CwSave | null;
   limits: Record<string, number>;
   onSaved: (save: CwSave) => void;
@@ -26,8 +27,8 @@ const KIND_LABEL: Record<CwTask["kind"], string> = {
   free: "综合编写",
 };
 
-export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError }: TaskBoardProps) {
-  const [taskId, setTaskId] = useState(tasks[0]?.id ?? "");
+export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError, initialTaskId }: TaskBoardProps) {
+  const [taskId, setTaskId] = useState(initialTaskId ?? tasks[0]?.id ?? "");
   const task = tasks.find((t) => t.id === taskId) ?? tasks[0];
   const [codeByName, setCodeByName] = useState<Record<string, string>>({});
   const code = codeByName[task?.id ?? ""] ?? task?.starter ?? "";

@@ -164,9 +164,9 @@ const KNOWN_HEADERS = [
 const HINTS = [
   ...HEADER_RULE,
   [
-    /['`]([A-Za-z_]+\.h)['`] file not found/,
+    /['`]([A-Za-z_]+\.h)['`] file not found|fatal error: ([A-Za-z_]+\.h): No such file or directory/,
     (m) => {
-      const f = m[1],
+      const f = m[1] || m[2],
         near = KNOWN_HEADERS.filter(
           (h) => h[0] === f[0] && Math.abs(h.length - f.length) <= 2,
         )[0];
@@ -176,7 +176,7 @@ const HINTS = [
     },
   ],
   [
-    /(?:if|for|while|do) (?:statement|loop) has empty body|empty loop body|add braces to give an empty control body/,
+    /(?:if|for|while|do) (?:statement|loop) has empty body|empty loop body|add braces to give an empty control body|suggest braces around empty body/,
     "if(…)、for(…)、while(…) 后面紧跟分号 ; 时控制体是空的：例如 if(c>max); 意思是“条件成立也什么都不做”，后面的语句并不在 if 里。要执行的语句应放进 { }。",
   ],
   [
@@ -184,7 +184,7 @@ const HINTS = [
     "main 拼错了（如 mian、rnain）：必须是 int main(void)，否则编译器找不到程序入口。",
   ],
   [
-    /unknown type name '[^']*[\u4e00-\u9fff]'/,
+    /unknown type name '[^']*[\u4e00-\u9fff]'|^\s*\d+\s*\|\s*[\u4e00-\u9fff][\u4e00-\u9fff，、；。 \t]*$/m,
     "这一行混进了中文：姓名不能写在代码里，请用 // 注释或直接留空；多人合作请把姓名写在“请输入题目”框里。",
   ],
   [
@@ -204,7 +204,7 @@ const HINTS = [
     '这里缺一个具体的值或变量：例如 scanf("%d,%d,%d",) 少写了 &a,&b,&c，或逗号后面漏了内容。',
   ],
   [
-    /invalid operands (to binary expression|of types)/,
+    /invalid operands (to binary|of types)/,
     '运算符两边类型对不上：scanf 里最常见的是漏逗号，如 scanf("%d,%d,%d" &a &b &c) 应为 scanf("%d,%d,%d",&a,&b,&c)。',
   ],
   [
@@ -213,7 +213,7 @@ const HINTS = [
       `变量 “${m[1]}” 没有定义：检查拼写（如 prinft/scarf/mian），或是否声明前就用了。`,
   ],
   [
-    /data argument not used by format string/,
+    /data argument not used by format string|too many arguments for format/,
     '格式串里的 d 前应加 %：printf("...:d",max) 只输出字母 d，应写 %d。',
   ],
   [
@@ -237,7 +237,7 @@ const HINTS = [
     `引号没有配对（字符串或字符少了收尾的 " 或 '），注意是否用了中文引号 “ ”。`,
   ],
   [
-    /Undefined symbols[\s\S]{0,300}["']_?main\b|undefined reference to `main'/,
+    /Undefined symbols[\s\S]{0,300}["']_?main\b|undefined reference to ['`]main'/,
     "找不到 main 函数：检查是否拼成了 mian、rnain，或整个 main 函数被删掉了。",
   ],
   [
@@ -253,7 +253,7 @@ const HINTS = [
     (m) => `变量 “${m[1]}” 定义了但没用过，可能忘写 scanf 或后续计算。`,
   ],
   [
-    /uninitialized when used|set but never used|used always makes its argument unused/,
+    /uninitialized when used|is used uninitialized|may be used uninitialized|set but never used|used always makes its argument unused/,
     "变量没有赋值就被使用（或定义了却没用到），结果可能是随机值：先 scanf 或 = 初始化。",
   ],
 ];
@@ -409,8 +409,11 @@ const CRASH_HINTS = {
 };
 function chineseHints(text, extra = []) {
   const out = [...extra].filter(Boolean);
+  // GCC diagnostics use curly single quotes; keep raw stderr unchanged and
+  // normalize only the copy used for diagnostic matching.
+  const normalized = String(text || "").replace(/[‘’]/g, "'");
   for (const [re, tip] of HINTS) {
-    const m = String(text || "").match(re);
+    const m = normalized.match(re);
     if (m) out.push(typeof tip === "function" ? tip(m) : tip);
   }
   return [...new Set(out)].slice(0, 6);
@@ -1395,6 +1398,14 @@ export const server = http.createServer(async (req, res) => {
         if (!pool.length) pool = questions.filter((q) => q.topic === t);
         if (!pool.length)
           throw error(400, "这个知识点的练习还没录入题库，先选已学的知识点。");
+        // For active CodeWorld students, prioritize distinct questions at this level.
+        // When exhausted, ordinary practice remains available with no repeated farming.
+        const cwActive = codeworld.classAccess(codeworld.classOf(user.id)).enabled && codeworld.saveRow(user.id)?.hatched;
+        if (cwActive) {
+          const mastered = new Set(attempts.filter(a => a.correct).map(a => a.question_id));
+          const fresh = pool.filter(item => !mastered.has(item.id));
+          if (fresh.length) pool = fresh;
+        }
         const q = pool[attempts.length % pool.length];
         const ticket = randomUUID();
         run("DELETE FROM tickets WHERE user_id=?", user.id);
@@ -1435,6 +1446,11 @@ export const server = http.createServer(async (req, res) => {
           // 原子消费：changes=0 说明这张票已被别的请求拿走，不会重复发奖。
           if (!run("DELETE FROM tickets WHERE id=?", ticket.id).changes)
             throw error(409, "本题已提交或已过期，请获取下一题。");
+          const now = Date.now();
+          const prior = get(
+            "SELECT MAX(CASE WHEN correct=1 THEN created END) last_correct, MAX(CASE WHEN correct=0 THEN 1 ELSE 0 END) had_wrong FROM attempts WHERE user_id=? AND question_id=?",
+            user.id, q.id,
+          );
           run(
             "INSERT INTO attempts(user_id,question_id,topic,level,correct,answer,created) VALUES(?,?,?,?,?,?,?)",
             user.id,
@@ -1443,7 +1459,7 @@ export const server = http.createServer(async (req, res) => {
             q.level,
             correct ? 1 : 0,
             answer,
-            Date.now(),
+            now,
           );
           if (!correct)
             run(
@@ -1458,12 +1474,17 @@ export const server = http.createServer(async (req, res) => {
             ticketId: ticket.id,
             correct,
             level: q.level,
+            priorCorrectAt: prior.last_correct,
+            hadWrong: !!prior.had_wrong,
+            now,
           });
           return {
             correct,
             answer: q.answer,
             explanation: q.explanation,
-            ...(reward ? { reward } : {}),
+            ...(reward ? { reward } : correct && prior.last_correct != null
+              && codeworld.classAccess(codeworld.classOf(user.id)).enabled && codeworld.saveRow(user.id)?.hatched
+              ? { practiceReview: true } : {}),
           };
         });
         if (out.reward)
@@ -1818,6 +1839,11 @@ export const server = http.createServer(async (req, res) => {
         const d = await body(req);
         limited(`cw-act:${user.id}`, 60, 60000, "动作较多，慢一点玩。");
         return json(res, codeworld.petAct(user, str(d.action, 20)));
+      }
+      if (path === "/api/codeworld/pet/learning-path" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-path:${user.id}`, 12, 60000);
+        return json(res, { save: codeworld.selectLearningPath(user, str(d.path, 20)) });
       }
       if (path === "/api/codeworld/pet/evolve" && req.method === "POST") {
         limited(`cw-evolve:${user.id}`, 10, 60000);

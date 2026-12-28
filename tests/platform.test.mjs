@@ -210,7 +210,8 @@ test("分层规则与知识点题库完整性", () => {
     1,
   );
   assert.equal(levelFor(Array.from({ length: 20 }, () => ({ correct: 1 }))), 3);
-  assert.equal(questions.length, 76);
+  assert.equal(questions.length, 91);
+  assert.equal(new Set(questions.map(q => q.id)).size, questions.length, "题号必须唯一");
   assert.equal(
     topics.length,
     22,

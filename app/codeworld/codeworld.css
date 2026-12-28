@@ -441,3 +441,28 @@
     grid-template-columns: 1fr;
   }
 }
+
+.cw-growth { padding: 14px; border: 1px solid #b9d4bd; border-radius: 16px; background: linear-gradient(140deg, #eef7f0, #f1f4ff); color: #233544; margin-bottom: 20px; }
+.cw-growth h4, .cw-growth h5 { margin: 5px 0 8px; }
+.cw-growth-stats, .cw-paths { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.cw-growth-stats span { padding: 5px 8px; background: #fff; border-radius: 8px; font-size: .85rem; }
+.cw-paths button { flex: 1 1 120px; }
+.cw-paths small, .cw-goal small { display: block; font-size: .8rem; }
+.cw-goal, .cw-skill { padding: 10px; border: 1px solid #b6c8d8; border-radius: 10px; background: #fff; }
+.cw-goal { margin: 12px 0; }
+.cw-goal p, .cw-skill p { margin: 5px 0; font-size: .87rem; }
+.cw-skilltree { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 8px; }
+.cw-skill-unlocked { border-color: #66a671; box-shadow: inset 0 0 0 1px #9bd4a5; }
+.cw-skill > span { float: right; font-size: .8rem; color: #385c49; }
+.cw-skill progress { display: block; width: 100%; height: 10px; accent-color: #43864f; }
+.cw-skill details { font-size: .8rem; margin: 7px 0; }
+.cw-skill details ul { margin: 4px 0; padding-left: 18px; }
+.cw-skill .cw-btn { margin-top: 3px; }
+.cw-carecol { min-width: 0; }
+.cw-carecol .cw-actionscol { margin-top: 18px; }
+.cw-carecol .cw-actiongrid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.cw-growth { align-self: start; }
+.cw-skill progress { appearance: none; background: #e5ecf1; border: 0; border-radius: 5px; overflow: hidden; }
+.cw-skill progress::-webkit-progress-bar { background: #e5ecf1; }
+.cw-skill progress::-webkit-progress-value { background: #43864f; }
+.cw-skill progress::-moz-progress-bar { background: #43864f; }

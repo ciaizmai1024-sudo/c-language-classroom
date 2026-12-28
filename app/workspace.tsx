@@ -201,6 +201,7 @@ type CodeWorldReward = {
   xp: number;
   energy: number;
   level?: number;
+  reason?: "first" | "corrected" | "review";
   energyCapped?: boolean;
   energyAfter?: number;
   key: string;
@@ -210,6 +211,7 @@ type Result = {
   answer: string;
   explanation: string;
   reward?: CodeWorldReward;
+  practiceReview?: boolean;
 };
 type HomeworkFile = {
   name: string;
@@ -2088,7 +2090,7 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                       {!result.correct && <p>本题已自动加入错题本。</p>}
                       {result.correct && result.reward && (
                         <p className="notice">
-                          CodeWorld 萌宠奖励（{levels[result.reward.level ?? question.level] || "分层练习"}）：
+                          CodeWorld 萌宠奖励（{result.reward.reason === "corrected" ? "成功纠错" : result.reward.reason === "review" ? "间隔复习" : levels[result.reward.level ?? question.level] || "分层练习"}）：
                           +{result.reward.coins} 金币
                           {result.reward.energy > 0
                             ? ` · +${result.reward.energy} 体力`
@@ -2098,6 +2100,7 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                           {result.reward.xp > 0 ? ` · +${result.reward.xp} 经验` : ""}
                         </p>
                       )}
+                      {result.practiceReview && <p className="muted">复习正确！本题已掌握，成绩照常记录；暂不重复发萌宠金币。</p>}
                       <Button onClick={loadQuestion} disabled={pending}>
                         继续练习
                       </Button>
@@ -3461,7 +3464,10 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
           <TabsContent value="codeworld">
             {tab === "codeworld" && (
               <Suspense fallback={<output>正在载入 CodeWorld…</output>}>
-                <CodeWorld user={user} />
+                <CodeWorld user={user}
+                  onPractice={(selected) => { setPracticeTopic(selected); setQuestion(null); setResult(null); setAnswer(""); setTab("practice"); }}
+                  onArena={() => setTab("arena")}
+                />
               </Suspense>
             )}
           </TabsContent>

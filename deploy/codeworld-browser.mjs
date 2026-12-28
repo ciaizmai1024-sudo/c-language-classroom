@@ -52,11 +52,36 @@ try {
   const teacher = await login('smoke-teacher');
   await teacher.getByRole('button', { name: '已关闭，点击开放' }).click();
   await teacher.getByRole('button', { name: '开放中，点击关闭' }).waitFor();
+  const classes = await (await teacher.context().request.get(`${base}/api/codeworld/teacher/classes`)).json();
+  const className = classes.classes[0].class;
+  const goal = await teacher.context().request.post(`${base}/api/codeworld/teacher/classes`, {
+    headers: { 'X-Classroom-Request': '1' }, data: { class: className, enabled: true, classroomMode: true, maxOrder: 9 },
+  });
+  assert.equal(goal.status(), 200);
   const student = await login('smoke-student');
   await student.getByRole('button', { name: '领这颗蛋' }).first().click();
   await student.getByPlaceholder('宠物名字').fill('火花');
   await student.getByRole('button', { name: '孵化并起名' }).click();
   await student.getByText(/火花 出壳了/).waitFor();
+  const route = student.getByRole('button', { name: /策略伙伴/ });
+  await route.click();
+  await student.getByText('成长方向已保存，已有技能和金币都保留。').waitFor();
+  assert.equal(await route.getAttribute('aria-pressed'), 'true');
+  await student.getByRole('button', { name: '开始课堂任务' }).click();
+  await student.getByRole('heading', { name: /09 · 改一个符号/ }).waitFor();
+  await student.getByRole('tab', { name: '萌宠', exact: true }).click();
+  await student.getByRole('button', { name: /去练习 数据表示与处理/ }).click();
+  await student.getByRole('heading', { name: '按知识点练习' }).waitFor();
+  await student.getByText('数据表示与处理', { exact: true }).first().waitFor();
+  await student.getByRole('tab', { name: 'CodeWorld', exact: true }).click();
+  await route.waitFor();
+  assert.equal(await route.getAttribute('aria-pressed'), 'true');
+  await student.getByRole('button', { name: '进入排位赛' }).click();
+  await student.getByRole('tab', { name: '排位赛' }).waitFor();
+  assert.equal(await student.getByRole('tab', { name: '排位赛' }).getAttribute('aria-selected'), 'true');
+  await student.getByRole('tab', { name: 'CodeWorld', exact: true }).click();
+  await route.waitFor();
+
   await student.getByRole('button', { name: /^睡觉/ }).click();
   const sleepCooling = student.getByRole('button', { name: /睡觉（冷却中）/ });
   await sleepCooling.waitFor();
@@ -94,6 +119,7 @@ try {
   await student.getByRole('tab', { name: 'CodeWorld', exact: true }).click();
   await student.getByRole('heading', { name: /火花/ }).waitFor();
   assert.equal(await sleepCooling.isDisabled(), true);
+  assert.equal(await route.getAttribute('aria-pressed'), 'true');
   const drawing = await student.evaluate(async () => {
     const ctx = document.querySelector('.cw-canvas').getContext('2d');
     const original = ctx.clearRect;
@@ -153,3 +179,4 @@ try {
   }
   rmSync(dir, { recursive: true, force: true });
 }
+

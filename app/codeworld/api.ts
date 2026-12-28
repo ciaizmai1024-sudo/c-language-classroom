@@ -61,7 +61,23 @@ export interface CwSpecies {
   starter: { coins: number; items: Record<string, number> };
 }
 
+export interface LearningSkill {
+  id: string; name: string; topic: string; icon: string;
+  pose: string; done: number; total: number; unlocked: boolean;
+  requirements: { label: string; current: number; required: number; taskId: string | null; open: boolean }[];
+  nextTask: string | null; nextPractice: string | null;
+}
+export interface LearningView {
+  path: string | null;
+  paths: { id: string; name: string; icon: string; note: string; capstone: { name: string; pose: string; requires: string[]; unlocked: boolean } }[];
+  skills: LearningSkill[];
+  uniqueCorrect: number; corrected: number; passedTasks: number;
+  goal: { taskId: string; title: string; order: number; completed: boolean } | null;
+  upcoming: string[];
+}
+
 export interface CwSave {
+  learning?: LearningView | null;
   species: string;
   speciesName: string;
   element: string;
@@ -190,6 +206,7 @@ export const codeworldApi = {
       { action },
     ),
   evolve: () => post<{ save: CwSave }>("/api/codeworld/pet/evolve", {}),
+  learningPath: (path: string) => post<{ save: CwSave }>("/api/codeworld/pet/learning-path", { path }),
   buy: (item: string, qty: number) => post<{ save: CwSave }>("/api/codeworld/shop/buy", { item, qty }),
   buyHouse: (house: string) => post<{ save: CwSave }>("/api/codeworld/house/buy", { house }),
   tasks: () => request<{ tasks: CwTask[] }>("/api/codeworld/tasks"),
