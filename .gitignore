@@ -39,6 +39,7 @@ next-env.d.ts
 /work/
 
 # Local classroom runtime
+/.deploy-state/
 data/
 dist-local/
 .env
@@ -46,3 +47,16 @@ dist-local/
 mitm_mcp_traffic.db
 roster.tsv
 tsconfig.tsbuildinfo
+
+# Teacher working files kept local only
+/jiaoan/
+/jiaoan-linux/
+*.rar
+*.zip
+*.xlsx
+*.7z
+Desktop*/
+/补录记录_*.md
+/2026*月*_C语言月考试卷*.pdf
+/2026*月*_C语言月考_教师答案与分析.pdf
+/C语言理论课教案_*.docx

@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS knowledge (class TEXT NOT NULL, course TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS workbench (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS workbench_user_created ON workbench(user_id, created);
 CREATE TABLE IF NOT EXISTS arena_ranks (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, stars INTEGER NOT NULL DEFAULT 1, wins INTEGER NOT NULL DEFAULT 0, losses INTEGER NOT NULL DEFAULT 0, tier INTEGER NOT NULL DEFAULT 0, penalty INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS promotions (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, tier INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'play' CHECK(status IN ('play','over')), correct INTEGER NOT NULL DEFAULT 0, wrong INTEGER NOT NULL DEFAULT 0, questions TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS promotions (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, tier INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'play' CHECK(status IN ('play','over')), correct INTEGER NOT NULL DEFAULT 0, wrong INTEGER NOT NULL DEFAULT 0, questions TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0, last INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS arena_questions (id INTEGER PRIMARY KEY, class TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL, level INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, stdin_example TEXT NOT NULL DEFAULT '', expected TEXT NOT NULL DEFAULT '', tests TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', source TEXT NOT NULL CHECK(source IN ('ai','bank')), created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS arena_matches (id INTEGER PRIMARY KEY, class TEXT NOT NULL DEFAULT '', user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, user_b TEXT NOT NULL DEFAULT '', ai INTEGER NOT NULL DEFAULT 0, question_id INTEGER NOT NULL REFERENCES arena_questions(id), status TEXT NOT NULL DEFAULT 'wait' CHECK(status IN ('wait','play','over')), winner TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS arena_answers (id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES arena_matches(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, code TEXT NOT NULL, passed INTEGER NOT NULL, total INTEGER NOT NULL, created INTEGER NOT NULL, UNIQUE (match_id, user_id));
@@ -60,6 +60,16 @@ if (
     "ALTER TABLE arena_ranks ADD COLUMN penalty INTEGER NOT NULL DEFAULT 0",
   );
   db.exec("DELETE FROM arena_ranks");
+}
+// 迁移：晋级赛记录最近一次作答时间，用于“长时间不作答自动按放弃处理”的超时判定。
+if (
+  !db
+    .prepare("PRAGMA table_info(promotions)")
+    .all()
+    .some((c) => c.name === "last")
+) {
+  db.exec("ALTER TABLE promotions ADD COLUMN last INTEGER NOT NULL DEFAULT 0");
+  db.exec("UPDATE promotions SET last=created WHERE last=0");
 }
 // 迁移：答题局（青铜低星对局：3 道选择题或 2 道填空题）——题目表补 kind/items 列。
 if (
