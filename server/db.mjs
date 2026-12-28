@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
+import { applyMigrations } from "./migrations.mjs";
 import { resolve, dirname } from "node:path";
 import { randomBytes, scrypt, timingSafeEqual, createHash } from "node:crypto";
 import { promisify } from "node:util";
@@ -15,6 +16,7 @@ CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, user_id TEXT NOT 
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mistakes (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), topic TEXT NOT NULL, note TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), question_id TEXT NOT NULL, topic TEXT NOT NULL, level INTEGER NOT NULL, correct INTEGER NOT NULL, answer TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS attempts_user_question ON attempts(user_id, question_id, correct, created);
 CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), question_id TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS model_configs (id INTEGER PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '', model TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS submissions (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', code TEXT NOT NULL, created INTEGER NOT NULL);
@@ -148,6 +150,8 @@ for (const { class: cls } of db
        SELECT ?,?,?,1,? WHERE NOT EXISTS(
          SELECT 1 FROM knowledge WHERE class=? AND course=? AND topic=?)`,
     ).run(cls, "C语言程序设计", t, Date.now(), cls, "C语言程序设计", t);
+// 版本化迁移（CodeWorld 等命名空间表）：只加表/加列，重复启动幂等。
+applyMigrations(db);
 export const all = (sql, ...args) => db.prepare(sql).all(...args);
 export const get = (sql, ...args) => db.prepare(sql).get(...args);
 export const run = (sql, ...args) => db.prepare(sql).run(...args);

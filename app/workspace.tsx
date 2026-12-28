@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   BookOpen,
   ArrowUp,
@@ -196,7 +196,23 @@ type Question = {
   ticket: string;
   repeated: boolean;
 };
-type Result = { correct: boolean; answer: string; explanation: string };
+type CodeWorldReward = {
+  coins: number;
+  xp: number;
+  energy: number;
+  level?: number;
+  reason?: "first" | "corrected" | "review";
+  energyCapped?: boolean;
+  energyAfter?: number;
+  key: string;
+};
+type Result = {
+  correct: boolean;
+  answer: string;
+  explanation: string;
+  reward?: CodeWorldReward;
+  practiceReview?: boolean;
+};
 type HomeworkFile = {
   name: string;
   type: string;
@@ -227,6 +243,12 @@ type Submission = {
   title: string;
   code: string;
   created: number;
+};
+type ManagedStudent = {
+  id: string;
+  name: string;
+  class: string;
+  sessions: number;
 };
 type Records = {
   students: {
@@ -340,6 +362,7 @@ type PromotionView = {
   newTier: string;
   idleLeft: number;
   idleMs: number;
+  codeworldReward?: CodeWorldReward | null;
   judge?: {
     passed: number;
     total: number;
@@ -407,6 +430,7 @@ type ArenaMatch = {
     opponentUsed?: number | null;
     opponentAnswer?: string;
     opponentPassed?: string;
+    codeworldReward?: CodeWorldReward | null;
   };
   myAnswer?: {
     passed: number;
@@ -561,6 +585,8 @@ function WorkbenchCard({ action }: { action: WBAction }) {
     );
   return null;
 }
+const CodeWorld = lazy(() => import("./codeworld/CodeWorldApp").then(({ CodeWorldApp }) => ({ default: CodeWorldApp })));
+
 export default function Workspace({ user, onExit }: { user: User; onExit: () => void }) {
   const [tab, setTab] = useState(() =>
     /^\/homework\/?$/.test(window.location.pathname) ? "homework" : "chat",
@@ -585,6 +611,9 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
   const [mistakes, setMistakes] = useState<Mistake[]>([]),
     [progress, setProgress] = useState<Progress[]>([]),
     [records, setRecords] = useState<Records | null>(null),
+    [managedStudents, setManagedStudents] = useState<ManagedStudent[]>([]),
+    [studentFilter, setStudentFilter] = useState(""),
+    [resettingId, setResettingId] = useState(""),
     [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]),
     [homework, setHomework] = useState<HomeworkFile[]>([]),
     [homeworkPreview, setHomeworkPreview] = useState<HomeworkFile | null>(null);
@@ -716,6 +745,39 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
       setError((e as Error).message);
     } finally {
       setWbSending(false);
+    }
+  }
+  async function loadStudents() {
+    setManagedStudents(await api<ManagedStudent[]>("/teacher/students"));
+  }
+  async function resetStudentPassword(s: ManagedStudent) {
+    if (
+      !window.confirm(
+        `确定将学生「${s.name}」（学号 ${s.id}）的密码重置为 1234567890？\n重置后该学生当前登录会话会被退出，需使用新密码重新登录。`,
+      )
+    )
+      return;
+    setResettingId(s.id);
+    setError("");
+    setNotice("");
+    try {
+      const r = await api<{
+        ok: boolean;
+        id: string;
+        name: string;
+        revoked: number;
+      }>("/teacher/students/reset-password", "POST", { id: s.id });
+      setManagedStudents((rows) =>
+        rows.map((x) => (x.id === s.id ? { ...x, sessions: 0 } : x)),
+      );
+      setNotice(
+        `已将 ${r.name}（${r.id}）的密码重置为 1234567890` +
+          (r.revoked > 0 ? `，并退出其 ${r.revoked} 个在线会话。` : "。"),
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setResettingId("");
     }
   }
   async function loadRank(cls = rankClass) {
@@ -1335,6 +1397,7 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                 act(async () =>
                   setRecords(await api<Records>("/teacher/records")),
                 );
+              if (v === "students") void act(loadStudents);
               if (v === "code") act(loadSubmissions);
               if (v === "ai" && !kb)
                 void act(async () => {
@@ -1380,6 +1443,11 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
               </TabsTrigger>
             )}
             {user.role === "teacher" && (
+              <TabsTrigger value="students" disabled={sending}>
+                管理学生
+              </TabsTrigger>
+            )}
+            {user.role === "teacher" && (
               <TabsTrigger value="exams" disabled={sending}>
                 成绩分析
               </TabsTrigger>
@@ -1389,6 +1457,9 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                 AI工作台
               </TabsTrigger>
             )}
+            <TabsTrigger value="codeworld" disabled={sending}>
+              CodeWorld
+            </TabsTrigger>
             <TabsTrigger value="settings" disabled={sending}>
               账号设置
             </TabsTrigger>
@@ -2017,6 +2088,19 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                         {result.answer}。{result.explanation}
                       </p>
                       {!result.correct && <p>本题已自动加入错题本。</p>}
+                      {result.correct && result.reward && (
+                        <p className="notice">
+                          CodeWorld 萌宠奖励（{result.reward.reason === "corrected" ? "成功纠错" : result.reward.reason === "review" ? "间隔复习" : levels[result.reward.level ?? question.level] || "分层练习"}）：
+                          +{result.reward.coins} 金币
+                          {result.reward.energy > 0
+                            ? ` · +${result.reward.energy} 体力`
+                            : result.reward.energyCapped
+                              ? " · 体力已满（100）"
+                              : ""}
+                          {result.reward.xp > 0 ? ` · +${result.reward.xp} 经验` : ""}
+                        </p>
+                      )}
+                      {result.practiceReview && <p className="muted">复习正确！本题已掌握，成绩照常记录；暂不重复发萌宠金币。</p>}
                       <Button onClick={loadQuestion} disabled={pending}>
                         继续练习
                       </Button>
@@ -2506,6 +2590,17 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                             {arena.match.result.star.stars} 星
                           </p>
                         )}
+                        {arena.match.result.codeworldReward && (
+                          <p>
+                            CodeWorld 萌宠奖励：+{arena.match.result.codeworldReward.coins} 金币
+                            {arena.match.result.codeworldReward.energy > 0
+                              ? ` · +${arena.match.result.codeworldReward.energy} 体力`
+                              : " · 体力已满"}
+                            {arena.match.result.codeworldReward.xp > 0
+                              ? ` · +${arena.match.result.codeworldReward.xp} 经验`
+                              : ""}
+                          </p>
+                        )}
                       </div>
                     )}
                     {arena.match.result?.opponentAnswer ? (
@@ -2603,6 +2698,17 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                               </b>
                               {promoView.result}
                             </p>
+                            {promoView.promoted && promoView.codeworldReward && (
+                              <p>
+                                CodeWorld 萌宠晋级奖励：+{promoView.codeworldReward.coins} 金币
+                                {promoView.codeworldReward.energy > 0
+                                  ? ` · +${promoView.codeworldReward.energy} 体力`
+                                  : " · 体力已满"}
+                                {promoView.codeworldReward.xp > 0
+                                  ? ` · +${promoView.codeworldReward.xp} 经验`
+                                  : ""}
+                              </p>
+                            )}
                           </div>
                         ) : null}
                         {promoView.judge ? (
@@ -2833,6 +2939,89 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
               )}
             </section>
           </TabsContent>
+          {user.role === "teacher" && (
+            <TabsContent value="students">
+              <section className="content-panel">
+                <div className="section-heading">
+                  <div>
+                    <h2>管理学生</h2>
+                    <p>
+                      查看学生账号，忘记密码时可一键重置为 1234567890（会退出该学生当前所有登录会话）。
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    disabled={pending || resettingId !== ""}
+                    onClick={() => act(loadStudents)}
+                  >
+                    刷新列表
+                  </Button>
+                </div>
+                <div className="submission-filter">
+                  <Input
+                    value={studentFilter}
+                    onChange={(e) => setStudentFilter(e.target.value)}
+                    placeholder="按学号、姓名或班级筛选"
+                  />
+                  <small>共 {managedStudents.length} 名学生</small>
+                </div>
+                {(() => {
+                  const kw = studentFilter.trim().toLowerCase();
+                  const visible = kw
+                    ? managedStudents.filter((s) =>
+                        `${s.id} ${s.name} ${s.class}`
+                          .toLowerCase()
+                          .includes(kw),
+                      )
+                    : managedStudents;
+                  if (!managedStudents.length)
+                    return (
+                      <p className="empty-state">
+                        尚未创建学生账号，请在 Mac 上通过账号管理命令创建或批量导入。
+                      </p>
+                    );
+                  if (!visible.length)
+                    return (
+                      <p className="empty-state">没有匹配筛选条件的学生。</p>
+                    );
+                  return (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          {["学号", "姓名", "班级", "在线会话", "操作"].map(
+                            (t) => (
+                              <TableHead key={t}>{t}</TableHead>
+                            ),
+                          )}
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {visible.map((s) => (
+                          <TableRow key={s.id}>
+                            <TableCell>{s.id}</TableCell>
+                            <TableCell>{s.name}</TableCell>
+                            <TableCell>{s.class || "—"}</TableCell>
+                            <TableCell>{s.sessions}</TableCell>
+                            <TableCell>
+                              <Button
+                                variant="outline"
+                                disabled={pending || resettingId !== ""}
+                                onClick={() => void resetStudentPassword(s)}
+                              >
+                                {resettingId === s.id
+                                  ? "重置中…"
+                                  : "重置密码为 1234567890"}
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  );
+                })()}
+              </section>
+            </TabsContent>
+          )}
           {user.role === "teacher" && (
             <TabsContent value="exams">
               <section className="content-panel">
@@ -3271,6 +3460,16 @@ export default function Workspace({ user, onExit }: { user: User; onExit: () => 
                 </form>
               </section>
             </div>
+          </TabsContent>
+          <TabsContent value="codeworld">
+            {tab === "codeworld" && (
+              <Suspense fallback={<output>正在载入 CodeWorld…</output>}>
+                <CodeWorld user={user}
+                  onPractice={(selected) => { setPracticeTopic(selected); setQuestion(null); setResult(null); setAnswer(""); setTab("practice"); }}
+                  onArena={() => setTab("arena")}
+                />
+              </Suspense>
+            )}
           </TabsContent>
           <TabsContent value="settings">
             {user.role === "teacher" && (

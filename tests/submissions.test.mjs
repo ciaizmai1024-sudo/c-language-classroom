@@ -302,7 +302,7 @@ test('在线编译运行：中文提示覆盖课上常见错误', async () => {
       );
     if (forbidPattern)
       assert.ok(
-        (out.hints || []).every((h) => forbidPattern.test(h)),
+        (out.hints || []).every((h) => !forbidPattern.test(h)),
         `不该出现的提示：${code}\n${JSON.stringify(out.hints, null, 2)}`,
       );
   }

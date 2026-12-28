@@ -27,6 +27,7 @@ import { topics, questions, levelFor, answerAccepted } from "./questions.mjs";
 import * as workbench from "./workbench.mjs";
 import * as arena from "./arena.mjs";
 import * as exam from "./exam.mjs";
+import * as codeworld from "./codeworld.mjs";
 const PORT = Number(process.env.PORT || 3000),
   HOST = process.env.HOST || "0.0.0.0";
 const ENV_BASE = (
@@ -163,9 +164,9 @@ const KNOWN_HEADERS = [
 const HINTS = [
   ...HEADER_RULE,
   [
-    /['`]([A-Za-z_]+\.h)['`] file not found/,
+    /['`]([A-Za-z_]+\.h)['`] file not found|fatal error: ([A-Za-z_]+\.h): No such file or directory/,
     (m) => {
-      const f = m[1],
+      const f = m[1] || m[2],
         near = KNOWN_HEADERS.filter(
           (h) => h[0] === f[0] && Math.abs(h.length - f.length) <= 2,
         )[0];
@@ -175,7 +176,7 @@ const HINTS = [
     },
   ],
   [
-    /(?:if|for|while|do) (?:statement|loop) has empty body|empty loop body|add braces to give an empty control body/,
+    /(?:if|for|while|do) (?:statement|loop) has empty body|empty loop body|add braces to give an empty control body|suggest braces around empty body/,
     "if(…)、for(…)、while(…) 后面紧跟分号 ; 时控制体是空的：例如 if(c>max); 意思是“条件成立也什么都不做”，后面的语句并不在 if 里。要执行的语句应放进 { }。",
   ],
   [
@@ -183,7 +184,7 @@ const HINTS = [
     "main 拼错了（如 mian、rnain）：必须是 int main(void)，否则编译器找不到程序入口。",
   ],
   [
-    /unknown type name '[^']*[\u4e00-\u9fff]'/,
+    /unknown type name '[^']*[\u4e00-\u9fff]'|^\s*\d+\s*\|\s*[\u4e00-\u9fff][\u4e00-\u9fff，、；。 \t]*$/m,
     "这一行混进了中文：姓名不能写在代码里，请用 // 注释或直接留空；多人合作请把姓名写在“请输入题目”框里。",
   ],
   [
@@ -203,7 +204,7 @@ const HINTS = [
     '这里缺一个具体的值或变量：例如 scanf("%d,%d,%d",) 少写了 &a,&b,&c，或逗号后面漏了内容。',
   ],
   [
-    /invalid operands (to binary expression|of types)/,
+    /invalid operands (to binary|of types)/,
     '运算符两边类型对不上：scanf 里最常见的是漏逗号，如 scanf("%d,%d,%d" &a &b &c) 应为 scanf("%d,%d,%d",&a,&b,&c)。',
   ],
   [
@@ -212,7 +213,7 @@ const HINTS = [
       `变量 “${m[1]}” 没有定义：检查拼写（如 prinft/scarf/mian），或是否声明前就用了。`,
   ],
   [
-    /data argument not used by format string/,
+    /data argument not used by format string|too many arguments for format/,
     '格式串里的 d 前应加 %：printf("...:d",max) 只输出字母 d，应写 %d。',
   ],
   [
@@ -236,7 +237,7 @@ const HINTS = [
     `引号没有配对（字符串或字符少了收尾的 " 或 '），注意是否用了中文引号 “ ”。`,
   ],
   [
-    /Undefined symbols[\s\S]{0,300}["']_?main\b|undefined reference to `main'/,
+    /Undefined symbols[\s\S]{0,300}["']_?main\b|undefined reference to ['`]main'/,
     "找不到 main 函数：检查是否拼成了 mian、rnain，或整个 main 函数被删掉了。",
   ],
   [
@@ -252,7 +253,7 @@ const HINTS = [
     (m) => `变量 “${m[1]}” 定义了但没用过，可能忘写 scanf 或后续计算。`,
   ],
   [
-    /uninitialized when used|set but never used|used always makes its argument unused/,
+    /uninitialized when used|is used uninitialized|may be used uninitialized|set but never used|used always makes its argument unused/,
     "变量没有赋值就被使用（或定义了却没用到），结果可能是随机值：先 scanf 或 = 初始化。",
   ],
 ];
@@ -408,8 +409,11 @@ const CRASH_HINTS = {
 };
 function chineseHints(text, extra = []) {
   const out = [...extra].filter(Boolean);
+  // GCC diagnostics use curly single quotes; keep raw stderr unchanged and
+  // normalize only the copy used for diagnostic matching.
+  const normalized = String(text || "").replace(/[‘’]/g, "'");
   for (const [re, tip] of HINTS) {
-    const m = String(text || "").match(re);
+    const m = normalized.match(re);
     if (m) out.push(typeof tip === "function" ? tip(m) : tip);
   }
   return [...new Set(out)].slice(0, 6);
@@ -643,9 +647,9 @@ async function rawBody(req, max = 32768) {
   }
   return Buffer.concat(chunks);
 }
-async function body(req) {
+async function body(req, max) {
   try {
-    return JSON.parse((await rawBody(req)).toString());
+    return JSON.parse((await rawBody(req, max)).toString());
   } catch (e) {
     if (e.status) throw e;
     throw error(400, "请求格式错误。");
@@ -1394,6 +1398,14 @@ export const server = http.createServer(async (req, res) => {
         if (!pool.length) pool = questions.filter((q) => q.topic === t);
         if (!pool.length)
           throw error(400, "这个知识点的练习还没录入题库，先选已学的知识点。");
+        // For active CodeWorld students, prioritize distinct questions at this level.
+        // When exhausted, ordinary practice remains available with no repeated farming.
+        const cwActive = codeworld.classAccess(codeworld.classOf(user.id)).enabled && codeworld.saveRow(user.id)?.hatched;
+        if (cwActive) {
+          const mastered = new Set(attempts.filter(a => a.correct).map(a => a.question_id));
+          const fresh = pool.filter(item => !mastered.has(item.id));
+          if (fresh.length) pool = fresh;
+        }
         const q = pool[attempts.length % pool.length];
         const ticket = randomUUID();
         run("DELETE FROM tickets WHERE user_id=?", user.id);
@@ -1412,46 +1424,74 @@ export const server = http.createServer(async (req, res) => {
       }
       if (path === "/api/practice" && req.method === "POST") {
         const d = await body(req);
-        const ticket = get(
-          "SELECT * FROM tickets WHERE id=? AND user_id=? AND expires>?",
-          str(d.ticket, 80),
-          user.id,
-          Date.now(),
-        );
-        if (!ticket) throw error(409, "本题已提交或已过期，请获取下一题。");
-        const q = questions.find((q) => q.id === ticket.question_id),
-          answer = str(d.answer, 300);
-        if (q.options.length) {
-          if (!q.options.includes(answer.trim()))
-            throw error(400, "请从选项里选一个答案。");
-        } else if (!answer.trim()) throw error(400, "请先把结果写在输入框里。");
-        const correct = q.options.length
-          ? answer.trim() === q.answer
-          : answerAccepted(q, answer);
-        run("DELETE FROM tickets WHERE id=?", ticket.id);
-        run(
-          "INSERT INTO attempts(user_id,question_id,topic,level,correct,answer,created) VALUES(?,?,?,?,?,?,?)",
-          user.id,
-          q.id,
-          q.topic,
-          q.level,
-          correct ? 1 : 0,
-          answer,
-          Date.now(),
-        );
-        if (!correct)
-          run(
-            "INSERT INTO mistakes(user_id,topic,note,created) VALUES(?,?,?,?)",
+        const ticketId = str(d.ticket, 80);
+        const answer = str(d.answer, 300);
+        // 消费票、写 attempts、记错题、发 CodeWorld 奖励：同一个同步事务。
+        const out = codeworld.tx(() => {
+          const ticket = get(
+            "SELECT * FROM tickets WHERE id=? AND user_id=? AND expires>?",
+            ticketId,
             user.id,
-            q.topic,
-            `${String(q.text)}${q.code ? "\n" + String(q.code) : ""}\n我的答案：${answer}\n参考答案：${String(q.answer)}\n解析：${String(q.explanation)}`,
             Date.now(),
           );
-        return json(res, {
-          correct,
-          answer: q.answer,
-          explanation: q.explanation,
+          if (!ticket) throw error(409, "本题已提交或已过期，请获取下一题。");
+          const q = questions.find((q) => q.id === ticket.question_id);
+          if (q.options.length) {
+            if (!q.options.includes(answer.trim()))
+              throw error(400, "请从选项里选一个答案。");
+          } else if (!answer.trim()) throw error(400, "请先把结果写在输入框里。");
+          const correct = q.options.length
+            ? answer.trim() === q.answer
+            : answerAccepted(q, answer);
+          // 原子消费：changes=0 说明这张票已被别的请求拿走，不会重复发奖。
+          if (!run("DELETE FROM tickets WHERE id=?", ticket.id).changes)
+            throw error(409, "本题已提交或已过期，请获取下一题。");
+          const now = Date.now();
+          const prior = get(
+            "SELECT MAX(CASE WHEN correct=1 THEN created END) last_correct, MAX(CASE WHEN correct=0 THEN 1 ELSE 0 END) had_wrong FROM attempts WHERE user_id=? AND question_id=?",
+            user.id, q.id,
+          );
+          run(
+            "INSERT INTO attempts(user_id,question_id,topic,level,correct,answer,created) VALUES(?,?,?,?,?,?,?)",
+            user.id,
+            q.id,
+            q.topic,
+            q.level,
+            correct ? 1 : 0,
+            answer,
+            now,
+          );
+          if (!correct)
+            run(
+              "INSERT INTO mistakes(user_id,topic,note,created) VALUES(?,?,?,?)",
+              user.id,
+              q.topic,
+              `${String(q.text)}${q.code ? "\n" + String(q.code) : ""}\n我的答案：${answer}\n参考答案：${String(q.answer)}\n解析：${String(q.explanation)}`,
+              Date.now(),
+            );
+          const reward = codeworld.awardPractice({
+            userId: user.id,
+            ticketId: ticket.id,
+            correct,
+            level: q.level,
+            priorCorrectAt: prior.last_correct,
+            hadWrong: !!prior.had_wrong,
+            now,
+          });
+          return {
+            correct,
+            answer: q.answer,
+            explanation: q.explanation,
+            ...(reward ? { reward } : correct && prior.last_correct != null
+              && codeworld.classAccess(codeworld.classOf(user.id)).enabled && codeworld.saveRow(user.id)?.hatched
+              ? { practiceReview: true } : {}),
+          };
         });
+        if (out.reward)
+          logLine(
+            `CodeWorld 练习奖励 ${user.id} ${user.name} L${out.reward.level} +${out.reward.coins}金币 +${out.reward.energy}体力 +${out.reward.xp}经验`,
+          );
+        return json(res, out);
       }
       if (path === "/api/progress" && req.method === "GET")
         return json(
@@ -1496,6 +1536,50 @@ export const server = http.createServer(async (req, res) => {
           attempts: all(
             "SELECT user_id,question_id,topic,level,correct,created FROM attempts ORDER BY id DESC LIMIT 1000",
           ),
+        });
+      }
+      if (path === "/api/teacher/students" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(
+          res,
+          all(
+            `SELECT u.id,u.name,u.class,
+               (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires>?) sessions
+             FROM users u WHERE u.role='student' ORDER BY u.class, u.id`,
+            Date.now(),
+          ),
+        );
+      }
+      if (
+        path === "/api/teacher/students/reset-password" &&
+        req.method === "POST"
+      ) {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        limited(`reset-pw:${user.id}`, 60, 60000);
+        const d = await body(req);
+        const sid = str(d.id, 32).trim();
+        if (!sid || !/^[A-Za-z0-9_-]{2,32}$/.test(sid))
+          throw error(400, "学号格式不正确。");
+        const target = get(
+          "SELECT id,name,class,role FROM users WHERE id=?",
+          sid,
+        );
+        if (!target || target.role !== "student")
+          throw error(404, "未找到该学生账号。");
+        const hashed = await passwordHash("1234567890");
+        const revoked = codeworld.tx(() => {
+          run("UPDATE users SET password=? WHERE id=? AND role='student'", hashed, target.id);
+          return run("DELETE FROM sessions WHERE user_id=?", target.id).changes;
+        });
+        limits.delete(`login:${target.id}`);
+        logLine(
+          `教师重置密码 ${user.id} -> ${target.id} ${target.name}（撤销 ${revoked} 个会话）`,
+        );
+        return json(res, {
+          ok: true,
+          id: target.id,
+          name: target.name,
+          revoked,
         });
       }
       if (path === "/api/teacher/run-logs" && req.method === "GET") {
@@ -1672,6 +1756,10 @@ export const server = http.createServer(async (req, res) => {
         logLine(
           `排位赛判定 ${user.id} ${user.name} ${view.judge?.passed}/${view.judge?.total}（${view.judge?.stage}）`,
         );
+        if (view.result?.codeworldReward)
+          logLine(
+            `CodeWorld 排位奖励 ${user.id} ${user.name} +${view.result.codeworldReward.coins}金币 +${view.result.codeworldReward.energy}体力 +${view.result.codeworldReward.xp}经验`,
+          );
         return json(res, {
           rank: arena.summary(user),
           match: view,
@@ -1705,6 +1793,10 @@ export const server = http.createServer(async (req, res) => {
         logLine(
           `晋级赛判定 ${user.id} ${user.name} ${promotion.correct}对${promotion.wrong}错（${promotion.status}）`,
         );
+        if (promotion.codeworldReward)
+          logLine(
+            `CodeWorld 晋级奖励 ${user.id} ${user.name} +${promotion.codeworldReward.coins}金币 +${promotion.codeworldReward.energy}体力 +${promotion.codeworldReward.xp}经验`,
+          );
         return json(res, {
           rank: arena.summary(user),
           promotion,
@@ -1724,6 +1816,128 @@ export const server = http.createServer(async (req, res) => {
       if (path === "/api/arena/leave" && req.method === "POST") {
         if (user.role !== "student") throw error(403, "排位赛面向学生账号。");
         return json(res, arena.leave(user));
+      }
+      // ---------------- CodeWorld（/api/codeworld/*）----------------
+      const qstr = (name, max = 80) => (url.searchParams.get(name) ?? "").slice(0, max);
+      // 身份从会话读，班级从库读；学生不传 studentId、奖励、测试输入。
+      // 开关默认关闭：学生只能在自己班级被教师打开后才能进。
+      if (path === "/api/codeworld/config" && req.method === "GET")
+        return json(res, codeworld.configFor(user));
+      if (path === "/api/codeworld/save" && req.method === "GET")
+        return json(res, { save: codeworld.readSave(user) });
+      if (path === "/api/codeworld/save/egg" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-egg:${user.id}`, 6, 600000, "领蛋较多，请稍候。");
+        return json(res, { save: codeworld.startEgg(user, str(d.species, 20)) }, 201);
+      }
+      if (path === "/api/codeworld/save/hatch" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-hatch:${user.id}`, 6, 600000, "操作较多，请稍候。");
+        return json(res, { save: codeworld.hatch(user, d.name) });
+      }
+      if (path === "/api/codeworld/pet/act" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-act:${user.id}`, 60, 60000, "动作较多，慢一点玩。");
+        return json(res, codeworld.petAct(user, str(d.action, 20)));
+      }
+      if (path === "/api/codeworld/pet/learning-path" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-path:${user.id}`, 12, 60000);
+        return json(res, { save: codeworld.selectLearningPath(user, str(d.path, 20)) });
+      }
+      if (path === "/api/codeworld/pet/skin" && req.method === "GET") {
+        res.setHeader("Cache-Control", "private, no-store");
+        return json(res, codeworld.getSkin(user));
+      }
+      if (path === "/api/codeworld/pet/skin" && req.method === "POST") {
+        limited(`cw-skin:${user.id}`, 6, 60000);
+        const d = await body(req, 112 * 1024); // endpoint-only bound; other JSON remains 32 KiB
+        res.setHeader("Cache-Control", "private, no-store");
+        return json(res, codeworld.setSkin(user, d?.png));
+      }
+      if (path === "/api/codeworld/pet/skin/remove" && req.method === "POST") {
+        limited(`cw-skin:${user.id}`, 6, 60000);
+        res.setHeader("Cache-Control", "private, no-store");
+        return json(res, codeworld.removeSkin(user));
+      }
+      if (path === "/api/codeworld/pet/evolve" && req.method === "POST") {
+        limited(`cw-evolve:${user.id}`, 10, 60000);
+        return json(res, { save: codeworld.evolve(user) });
+      }
+      if (path === "/api/codeworld/shop/buy" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-buy:${user.id}`, 30, 60000);
+        return json(res, { save: codeworld.buyItem(user, str(d.item, 20), d.qty) });
+      }
+      if (path === "/api/codeworld/house/buy" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-house:${user.id}`, 10, 60000);
+        return json(res, { save: codeworld.buyHouse(user, str(d.house, 20)) });
+      }
+      if (path === "/api/codeworld/tasks" && req.method === "GET")
+        return json(res, { tasks: codeworld.listTasks(user) });
+      if (/^\/api\/codeworld\/tasks\/cw-(?:if|sw)-\d{2}$/.test(path) && req.method === "GET")
+        return json(res, { task: codeworld.getTask(user, path.split("/").pop()) });
+      if (path === "/api/codeworld/tasks/submit" && req.method === "POST") {
+        const d = await body(req);
+        limited(`cw-submit:${user.id}`, 20, 60000, "提交较多，先看看结果再改。");
+        const view = codeworld.submitTask(user, str(d.taskId, 20), String(d.code ?? ""));
+        logLine(
+          `CodeWorld 判题 ${user.id} ${user.name} ${str(d.taskId, 20)} ${view.result.passedCases}/${view.result.totalCases}${view.rewarded ? " 发奖" : ""}`,
+        );
+        return json(res, view);
+      }
+      if (path === "/api/codeworld/teacher/classes" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(res, { classes: codeworld.listClasses() });
+      }
+      if (path === "/api/codeworld/teacher/classes" && req.method === "POST") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        const d = await body(req);
+        return json(
+          res,
+          codeworld.setClassAccess({
+            cls: str(d.class, 80),
+            enabled: d.enabled,
+            classroomMode: d.classroomMode,
+            maxOrder: d.maxOrder,
+            by: user.id,
+          }),
+        );
+      }
+      if (path === "/api/codeworld/teacher/summary" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(res, codeworld.teacherSummary(qstr("class")));
+      }
+      if (path === "/api/codeworld/teacher/submissions" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(
+          res,
+          codeworld.teacherSubmissions(str(url.searchParams.get("class"), 80), {
+            taskId: qstr("taskId", 20),
+            userId: qstr("userId", 32),
+            limit: Number(url.searchParams.get("limit")) || 50,
+          }),
+        );
+      }
+      if (path === "/api/codeworld/teacher/audit" && req.method === "GET") {
+        if (user.role !== "teacher") throw error(403, "此页面仅供教师使用。");
+        return json(
+          res,
+          codeworld.teacherAudit(qstr("class"), Number(url.searchParams.get("limit")) || 50),
+        );
+      }
+      if (path === "/api/codeworld/teacher/rejudge" && req.method === "POST") {
+        if (user.role !== "teacher") throw error(403, "此操作仅供教师使用。");
+        const d = await body(req);
+        limited(`cw-rejudge:${user.id}`, 20, 60000);
+        return json(
+          res,
+          codeworld.rejudge(user, {
+            userId: str(d.userId, 32),
+            taskId: str(d.taskId, 20),
+          }),
+        );
       }
       throw error(404, "接口不存在。");
     }
@@ -1759,15 +1973,18 @@ export const server = http.createServer(async (req, res) => {
     const root = deployed && existsSync(join(deployed, "index.html"))
       ? resolve(deployed)
       : resolve("dist-local");
+    const hashedAsset = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(path);
     let file = resolve(root, "." + decodeURIComponent(path));
     if (file !== root && !file.startsWith(root + sep))
       throw error(403, "路径错误。");
     try {
-      if ((await stat(file)).isDirectory()) file = resolve(root, "index.html");
+      if (!(await stat(file)).isFile()) throw error(404, "文件不存在。");
     } catch {
+      if (hashedAsset) throw error(404, "静态资源不存在，请刷新页面。");
       file = resolve(root, "index.html");
     }
     const content = await readFile(file);
+    if (hashedAsset) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     const types = {
       ".html": "text/html; charset=utf-8",
       ".js": "text/javascript; charset=utf-8",

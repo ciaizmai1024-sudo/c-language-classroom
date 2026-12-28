@@ -17,7 +17,8 @@
     "test": "node --test tests/*.test.mjs",
     "check": "tsc --noEmit",
     "init": "node --env-file-if-exists=.env server/init.mjs",
-    "doctor": "node --env-file-if-exists=.env server/doctor.mjs"
+    "doctor": "node --env-file-if-exists=.env server/doctor.mjs",
+    "cw:admin": "node --env-file-if-exists=.env server/codeworld-admin.mjs"
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",

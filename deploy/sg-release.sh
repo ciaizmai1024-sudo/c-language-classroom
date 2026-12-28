@@ -40,7 +40,7 @@ case $action in
       mapfile -t keep < <(find "$old/assets" -maxdepth 1 -type f -printf '%f\n')
     fi
     for file in "${keep[@]}"; do
-      [[ $file =~ ^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$ && -f $old/assets/$file ]]
+      [[ $file =~ ^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]+$ && -f $old/assets/$file ]]
       if [[ -e $next/assets/$file ]]; then
         cmp -s "$old/assets/$file" "$next/assets/$file" || { echo "Asset fingerprint collision: $file" >&2; exit 1; }
       else
