@@ -1,5 +1,7 @@
 # CodeWorld 交接（2026-12-27）
 
+> 12-28 更新：GitHub 远端 `origin` = `https://github.com/ciaizmai1024-sudo/c-language-classroom`（私有）。已把 GitHub 原有 main（squashed 快照，含 CI workflow）与本地完整历史合并；`main` 与 `feature/codeworld` 均指向 `51bbf4b`，合并后本地实测 `check`/`build`/`npm test` 102/102 通过（需先 build；全套约 31s，给够超时）。GitHub Actions 当前因账户额度/付费问题未运行（非代码失败）。注意 main 快照带入了一些仓库杂物（`a.out`、`班级 1.zip`、`姚晓彤09.cpp`、xlsx 等），后续可单独清理；生产分支 `release/codeworld-pilot` 未动。
+
 ## 从哪里接手
 
 | 用途 | 工作区与分支 | 最近已验证的业务提交 |
