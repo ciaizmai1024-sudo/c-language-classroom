@@ -1,10 +1,10 @@
 # 新加坡静态分流（858144.xyz:3000）
 
-当前 release：`20261126T072631Z-0a951cf`（上一版 `20261126T064710Z-0a951cf` 保留在原地，其中的旧哈希资源已合并进新 release）。线上站点是 `/etc/nginx/sites-available/app-3000-858144`，由原有 `sites-enabled` 链接启用。切换前的备份都在 `/etc/nginx/app-3000-858144-backups/`（`20261125T141304Z-0a951cf-retry.conf`、`20261125T141304Z-0a951cf.conf`、`20261126T063034Z-0a951cf.conf`、`20261126T064710Z-0a951cf.conf`、`20261126T072631Z-0a951cf.conf`），不在 `sites-enabled` 内。
+当前 release：`20261215T080315Z-0a951cf`（上一版 `20261215T024527Z-0a951cfb9f08-3e998f87` 保留在原地，其中的旧哈希资源已合并进新 release；该 release 同时是一键部署 `update.sh --apply HEAD` 在 Mac 与 VPS 上的同名快照）。线上站点是 `/etc/nginx/sites-available/app-3000-858144`，由原有 `sites-enabled` 链接启用。切换前的备份都在 `/etc/nginx/app-3000-858144-backups/`（`20261125T141304Z-0a951cf-retry.conf`、`20261125T141304Z-0a951cf.conf`、`20261126T063034Z-0a951cf.conf`、`20261126T064710Z-0a951cf.conf`、`20261126T072631Z-0a951cf.conf`、`20261215T024527Z-0a951cfb9f08-3e998f87.conf`、`20261215T080315Z-0a951cf.conf`），不在 `sites-enabled` 内。
 
 ## 当前配置和边界
 
-- `root /var/www/app-3000-858144/releases/20261126T072631Z-0a951cf/dist;` 指向独立的只读发布产物目录（对 Nginx worker 只读）。不要将仓库、账号数据、作业文件或 `.env` 放进静态根。
+- `root /var/www/app-3000-858144/releases/20261215T080315Z-0a951cf/dist;` 指向独立的只读发布产物目录（对 Nginx worker 只读）。不要将仓库、账号数据、作业文件或 `.env` 放进静态根。
 - `location ~ ^/(?:homework|index\.html)?$` 只匹配 `/`、`/homework`、`/index.html`，使用 `try_files /index.html @mac_fallback;`。HTML 返回 `Cache-Control: no-cache, no-store`，保留 Node 的 CSP、`nosniff`、`DENY` 和 `no-referrer`。`location = /favicon.svg` 使用 `try_files $uri @mac_fallback;`，不缓存。
 - `location ^~ /assets/` 使用 `try_files $uri @asset_missing;`，成功响应返回 `Cache-Control: public, max-age=31536000, immutable`。`@asset_missing` 直接 `return 404;`，加 `Cache-Control: no-store`，不回落到 SPA。这里只放带内容指纹的文件；同名文件必须逐字节相同。
 - 本站启用 `gzip on; gzip_vary on; gzip_min_length 256; gzip_proxied any; gzip_types application/javascript text/javascript text/css;`。
