@@ -10,6 +10,7 @@ import type { ExecEvent } from "../../lib/codeworld/interpreter.mjs";
 interface TaskBoardProps {
   tasks: CwTask[];
   initialTaskId?: string;
+  skin?: string | null;
   save: CwSave | null;
   limits: Record<string, number>;
   onSaved: (save: CwSave) => void;
@@ -27,7 +28,7 @@ const KIND_LABEL: Record<CwTask["kind"], string> = {
   free: "综合编写",
 };
 
-export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError, initialTaskId }: TaskBoardProps) {
+export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError, initialTaskId, skin }: TaskBoardProps) {
   const [taskId, setTaskId] = useState(initialTaskId ?? tasks[0]?.id ?? "");
   const task = tasks.find((t) => t.id === taskId) ?? tasks[0];
   const [codeByName, setCodeByName] = useState<Record<string, string>>({});
@@ -361,6 +362,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError, init
 
             <PetCanvas
               species={save?.species ?? "tanko"}
+              skin={skin}
               stage={save?.stage ?? 1}
               pose={previewPose}
               house={save?.house ?? "nest"}
@@ -494,7 +496,7 @@ export function TaskBoard({ tasks, save, limits, onSaved, onTasks, onError, init
               </p>
               {view.rewarded && view.reward && (
                 <p className="cw-reward">
-                  首次通过奖励：+{view.reward.coins} 金币、+{view.reward.xp} 经验（服务端发放，已入账）
+                  首次通过奖励：+{view.reward.coins} 金币、+{view.reward.xp} 经验{view.reward.energy ? `、+${view.reward.energy} 体力` : ""}{view.reward.items?.food ? `、口粮 ×${view.reward.items.food}` : ""}（服务端发放，已入账）
                 </p>
               )}
               {!view.rewarded && view.result.passed && (

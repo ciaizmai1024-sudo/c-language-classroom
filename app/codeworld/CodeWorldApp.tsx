@@ -8,6 +8,7 @@ import { PetCanvas, type PetPose } from "./PetCanvas";
 import { PET_FX_MS, fxAfterAction, poseForSave, statHint } from "./petPose.mjs";
 import { TaskBoard } from "./TaskBoard";
 import { TeacherBoard } from "./TeacherBoard";
+import { SkinEditor } from "./SkinEditor";
 
 interface CodeWorldAppProps {
   user: { id: string; name: string; role: string };
@@ -20,6 +21,7 @@ type Panel = "pet" | "tasks" | "shop" | "teacher";
 export function CodeWorldApp({ user, onPractice, onArena }: CodeWorldAppProps) {
   const [config, setConfig] = useState<CwConfig | null>(null);
   const [save, setSave] = useState<CwSave | null>(null);
+  const [skinRecord, setSkinRecord] = useState<{ revision: number | null; png: string | null } | null>(null);
   const [tasks, setTasks] = useState<CwTask[]>([]);
   const [initialTaskId, setInitialTaskId] = useState<string | undefined>(undefined);
   const [panel, setPanel] = useState<Panel>(user.role === "teacher" ? "teacher" : "pet");
@@ -75,6 +77,32 @@ export function CodeWorldApp({ user, onPractice, onArena }: CodeWorldAppProps) {
     } finally {
       setBusy(false);
     }
+  }
+
+  const skinRev = save?.skin?.unlocked ? save.skin.updated : null;
+  const privateSkin = skinRev !== null && skinRecord?.revision === skinRev ? skinRecord.png : null;
+  useEffect(() => {
+    if (skinRev === null || skinRecord?.revision === skinRev) return;
+    let active = true;
+    void codeworldApi.skin().then(v => {
+      if (active) setSkinRecord({ revision: skinRev, png: v.png });
+    }).catch(e => { if (active) setError((e as Error).message); });
+    return () => { active = false; };
+  }, [skinRev, skinRecord?.revision]);
+
+  async function changeSkin(png: string | null) {
+    setError("");
+    setBusy(true);
+    try {
+      const v = png ? await codeworldApi.uploadSkin(png) : await codeworldApi.removeSkin();
+      setSave(v.save);
+      setSkinRecord({ revision: v.save.skin?.updated ?? null, png: v.png });
+      setNotice(png ? "自定义皮肤已保存，不影响养成进度。" : "已恢复原版外观，养成进度保留。");
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally { setBusy(false); }
   }
 
   if (config === null)
@@ -177,6 +205,9 @@ export function CodeWorldApp({ user, onPractice, onArena }: CodeWorldAppProps) {
         <PetRoom
           config={config}
           save={save}
+          skin={privateSkin}
+          onSkinChange={changeSkin}
+          onShop={() => setPanel("shop")}
           pose={pose}
           mode={mode}
           paused={paused}
@@ -213,7 +244,7 @@ export function CodeWorldApp({ user, onPractice, onArena }: CodeWorldAppProps) {
                 setSave(v.save);
                 showFx(action);
                 setNotice(
-                  `${action}：饱食度 ${v.save.hunger}、心情 ${v.save.mood}、体力 ${v.save.energy}` +
+                  `${config.actions.find(a => a.id === action)?.name ?? action}：饱食度 ${v.save.hunger}、心情 ${v.save.mood}、体力 ${v.save.energy}` +
                     `${v.xpGained ? ` · +${v.xpGained} 经验` : ""}`,
                 );
               },
@@ -267,6 +298,7 @@ export function CodeWorldApp({ user, onPractice, onArena }: CodeWorldAppProps) {
             <TaskBoard
               tasks={tasks}
               initialTaskId={initialTaskId}
+              skin={privateSkin}
               save={save}
               limits={config.limits}
               onSaved={(s) => {
@@ -317,6 +349,9 @@ export function CodeWorldApp({ user, onPractice, onArena }: CodeWorldAppProps) {
 function PetRoom({
   config,
   save,
+  skin,
+  onSkinChange,
+  onShop,
   pose,
   mode,
   paused,
@@ -338,6 +373,9 @@ function PetRoom({
 }: {
   config: CwConfig;
   save: CwSave | null;
+  skin: string | null;
+  onSkinChange: (png: string | null) => Promise<boolean>;
+  onShop: () => void;
   pose: PetPose;
   mode: "fps30" | "static";
   paused: boolean;
@@ -451,6 +489,7 @@ function PetRoom({
         <PetCanvas
           species={save.species}
           stage={save.stage}
+          skin={skin}
           pose={pose}
           house={save.house}
           mode={mode}
@@ -507,7 +546,7 @@ function PetRoom({
           {Object.keys(save.inventory).length
             ? Object.entries(save.inventory).map(([k, v]) => (
                 <span key={k} className="cw-chip">
-                  {k} × {v}
+                  {config.shop.find(i => i.id === k)?.name ?? k} × {v}
                 </span>
               ))
             : " 空的"}
@@ -515,7 +554,9 @@ function PetRoom({
       </section>
 
       <section className="cw-actionscol">
-        <h4>日常动作（服务端算账）</h4>
+        <CareGuide config={config} save={save} onShop={onShop} />
+        <SkinEditor save={save} skin={skin} busy={busy || !config.enabled} onChange={onSkinChange} />
+        <h4>日常动作</h4>
         <p className="muted">
           睡觉从上次成功入睡起，每 24 小时只能用一次；可以随时唤醒，但唤醒不会重置冷却。
           {sleepCooling && (
@@ -523,23 +564,29 @@ function PetRoom({
           )}
         </p>
         <div className="cw-actiongrid">
-          {config.actions.map((a) => (
-            <button
+          {config.actions.map((a) => {
+            const care = save.care?.[a.id];
+            const item = care?.usedItem ?? a.item;
+            const itemName = item ? config.shop.find(i => i.id === item)?.name ?? item : null;
+            return <button
               key={a.id}
               type="button"
               className="cw-btn"
-              disabled={busy || !config.enabled || (a.id === "sleep" && (sleepCooling || save.state === "sleeping"))}
+              disabled={busy || !config.enabled || !!care?.blocked || (a.id === "sleep" && (sleepCooling || save.state === "sleeping"))}
+              title={care?.blocked ?? undefined}
               onClick={() => onAct(a.id)}
             >
               {a.name}{a.id === "sleep" && sleepCooling ? "（冷却中）" : ""}
               <small>
-                {a.item ? `消耗 ${a.item}` : "无消耗"}
-                {Object.entries(a.needs).length
-                  ? ` · 需要 ${Object.entries(a.needs).map(([k, v]) => `${k} ${v}`).join("、")}`
-                  : ""}
+                {care?.blocked ?? (itemName ? `消耗 ${itemName}` : "无道具消耗")}
+                {!care?.blocked && care && <span className="cw-action-effects">
+                  {Object.entries(care.effects).filter(([, v]) => v !== 0).map(([k,v]) => `${CARE_LABEL[k] ?? k} ${v > 0 ? "+" : ""}${v}`).join(" · ") || "属性已达上限"}
+                  {care.xp > 0 ? ` · 经验 +${care.xp}` : ""}
+                </span>}
+                {!care && Object.entries(a.needs).length > 0 && ` · 需要 ${Object.entries(a.needs).map(([k,v])=>`${CARE_LABEL[k] ?? k} ${v}`).join("、")}`}
               </small>
-            </button>
-          ))}
+            </button>;
+          })}
         </div>
         <h4>进化</h4>
         {save.nextStage ? (
@@ -578,6 +625,32 @@ function PetRoom({
         onDemo={onDemo} />}
     </div>
   );
+}
+
+const CARE_LABEL: Record<string,string> = { hunger: "饱食度", mood: "心情", energy: "体力" };
+
+function CareGuide({config,save,onShop}: {config:CwConfig;save:CwSave;onShop:()=>void}) {
+  const tip = save.state === "sleeping" ? "宠物正在休息。想互动时先唤醒它。" :
+    save.hunger < 40 ? (save.inventory.food ? "饱食度偏低，先喂一份口粮。" : (config.rewards.taskCare ? "口粮用完了。首次通过一个编程任务可以补充口粮，或去商店购买。" : "口粮用完了。继续学习获得金币后，可以去商店购买。")) :
+    save.energy < 30 ? "体力偏低，先做一道新练习或一个编程任务补充体力。学习不会受体力限制。" :
+    save.mood < 35 ? "心情偏低，体力足够时陪它玩，或给它一份零食。" :
+    save.canEvolve ? "已经达到进化条件！可以进化，也可以先存金币装饰家园。" :
+    "状态不错。选择一个学习技能或完成本节课目标，继续成长。";
+  return <section className="cw-care-guide" aria-label="养成手册">
+    <h4>📖 新手养成指南</h4>
+    <p className="cw-care-tip"><strong>现在建议：</strong>{tip}</p>
+    <details open>
+      <summary>如何照顾和升级宠物？</summary>
+      <ol>
+        <li><strong>学习补给：</strong>首次通过编程任务获得金币和经验{config.rewards.taskCare ? `，额外赠送 ${config.rewards.taskCare.food} 份口粮、最多 ${config.rewards.taskCare.energy} 体力` : ""}；新题答对和成功纠错也有奖励。</li>
+        <li><strong>照顾宠物：</strong>喂食提高饱食度；玩耍提高心情；训练获得经验但消耗体力和饱食度；睡觉恢复体力。按钮显示本次实际变化和不能操作的原因。</li>
+        <li><strong>等级与进化：</strong>经验提升等级，满足对应等级和金币才进化；已有学习技能不会因换路线、换外观或休息消失。</li>
+        <li><strong>学习技能：</strong>不同题目、真实判题通过解锁五项技能，成为不同成长方向的伙伴。课后休息、放假或答错不会让宠物掉级或死亡。</li>
+        <li><strong>装饰自己的宠物：</strong>{save.skin ? `达到 ${save.skin.unlockLevel} 级即可免费选择图片外观，不影响学习成绩，不需要购买。` : "自定义外观随系统更新开放。"}</li>
+      </ol>
+    </details>
+    <button className="cw-btn" type="button" disabled={!config.enabled} onClick={onShop}>查看口粮和道具商店</button>
+  </section>;
 }
 
 function GrowthBoard({ learning, busy, onPath, onTask, onPractice, onArena, onDemo }: {

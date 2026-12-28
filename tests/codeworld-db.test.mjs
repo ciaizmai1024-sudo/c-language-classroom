@@ -32,6 +32,7 @@ test("迁移版本化并记录在 schema_migrations，CodeWorld 表都在", () =
     "codeworld_submissions",
     "codeworld_reward_log",
     "codeworld_action_log",
+    "codeworld_skins",
   ])
     assert.ok(cwTables().includes(t), `缺少表 ${t}`);
   assert.equal(get("PRAGMA integrity_check").integrity_check, "ok");
@@ -137,7 +138,7 @@ test("奖励流水 key 唯一：同一次判题重放不会多一行，且支持
     () => run("INSERT INTO codeworld_reward_log(key,user_id,kind,ref,coins,xp,created) VALUES('arena:9','m2','arena','9',12,12,6)"),
     /CHECK/,
   );
-  assert.deepEqual(applyMigrations(db).map((s) => s.version), [2]);
+  assert.deepEqual(applyMigrations(db).map((s) => s.version), [2, 3]);
   assert.equal(get("SELECT COUNT(*) n FROM codeworld_reward_log WHERE key='practice:t1'").n, 1);
   // 按 (user,kind,ref) 建了索引，幂等检查不用扫全表
   assert.ok(
@@ -145,6 +146,18 @@ test("奖励流水 key 唯一：同一次判题重放不会多一行，且支持
       (r) => r.name === "codeworld_reward_log_user",
     ),
   );
+});
+
+test("v3 皮肤表为加法迁移：旧存档、道具和奖励流水不变", () => {
+  const oldSave = get("SELECT * FROM codeworld_saves WHERE user_id='m2'");
+  const oldRewards = all("SELECT * FROM codeworld_reward_log ORDER BY key");
+  run("INSERT INTO codeworld_skins(user_id,png,updated) VALUES('m2','fixture',1)");
+  assert.deepEqual(applyMigrations(db),[]);
+  assert.equal(get("SELECT png FROM codeworld_skins WHERE user_id='m2'").png,"fixture");
+  assert.throws(()=>run("INSERT INTO codeworld_skins(user_id,png,updated) VALUES('ghost','x',1)"));
+  assert.throws(()=>run("INSERT INTO codeworld_skins(user_id,png,updated) VALUES('m1',?,1)","a".repeat(109229)),/CHECK/);
+  assert.deepEqual(get("SELECT * FROM codeworld_saves WHERE user_id='m2'"),oldSave);
+  assert.deepEqual(all("SELECT * FROM codeworld_reward_log ORDER BY key"),oldRewards);
 });
 
 test("备份用 VACUUM INTO 出一致性快照（含 WAL 内容），不是复制主文件", () => {
@@ -156,6 +169,7 @@ test("备份用 VACUUM INTO 出一致性快照（含 WAL 内容），不是复�
   assert.equal(copy.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
   assert.equal(copy.prepare("SELECT COUNT(*) n FROM codeworld_saves").get().n, 1);
   assert.equal(copy.prepare("SELECT COUNT(*) n FROM codeworld_reward_log").get().n, 1);
+  assert.equal(copy.prepare("SELECT COUNT(*) n FROM codeworld_skins").get().n, 1);
   copy.close();
 });
 

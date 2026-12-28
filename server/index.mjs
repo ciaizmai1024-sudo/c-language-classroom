@@ -647,9 +647,9 @@ async function rawBody(req, max = 32768) {
   }
   return Buffer.concat(chunks);
 }
-async function body(req) {
+async function body(req, max) {
   try {
-    return JSON.parse((await rawBody(req)).toString());
+    return JSON.parse((await rawBody(req, max)).toString());
   } catch (e) {
     if (e.status) throw e;
     throw error(400, "请求格式错误。");
@@ -1844,6 +1844,21 @@ export const server = http.createServer(async (req, res) => {
         const d = await body(req);
         limited(`cw-path:${user.id}`, 12, 60000);
         return json(res, { save: codeworld.selectLearningPath(user, str(d.path, 20)) });
+      }
+      if (path === "/api/codeworld/pet/skin" && req.method === "GET") {
+        res.setHeader("Cache-Control", "private, no-store");
+        return json(res, codeworld.getSkin(user));
+      }
+      if (path === "/api/codeworld/pet/skin" && req.method === "POST") {
+        limited(`cw-skin:${user.id}`, 6, 60000);
+        const d = await body(req, 112 * 1024); // endpoint-only bound; other JSON remains 32 KiB
+        res.setHeader("Cache-Control", "private, no-store");
+        return json(res, codeworld.setSkin(user, d?.png));
+      }
+      if (path === "/api/codeworld/pet/skin/remove" && req.method === "POST") {
+        limited(`cw-skin:${user.id}`, 6, 60000);
+        res.setHeader("Cache-Control", "private, no-store");
+        return json(res, codeworld.removeSkin(user));
       }
       if (path === "/api/codeworld/pet/evolve" && req.method === "POST") {
         limited(`cw-evolve:${user.id}`, 10, 60000);

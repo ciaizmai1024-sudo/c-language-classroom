@@ -16,6 +16,7 @@ export type PetPose =
 
 interface PetCanvasProps {
   species: string;
+  skin?: string | null;
   stage?: number;
   pose?: PetPose;
   facing?: 1 | -1;
@@ -34,6 +35,7 @@ function stageSize(width: number) {
 
 export function PetCanvas({
   species,
+  skin,
   stage = 1,
   pose = "idle",
   facing = 1,
@@ -49,6 +51,15 @@ export function PetCanvas({
   useEffect(() => {
     look.current = { species, stage, pose, facing, house, showRoom };
   }, [species, stage, pose, facing, house, showRoom]);
+  const [loadedSkin, setLoadedSkin] = useState<{ png: string; image: HTMLImageElement } | null>(null);
+  useEffect(() => {
+    if (!skin) return;
+    let active = true;
+    const image = new Image();
+    image.onload = () => { if (active) setLoadedSkin({ png: skin, image }); };
+    image.src = "data:image/png;base64," + skin;
+    return () => { active = false; image.onload = null; };
+  }, [skin]);
   const [hidden, setHidden] = useState(false);
   const size = stageSize(width);
   const frozen = hidden || paused;
@@ -69,7 +80,18 @@ export function PetCanvas({
       const l = look.current;
       ctx.clearRect(0, 0, cell * SCENE.w, cell * SCENE.h);
       if (l.showRoom) drawRoom(ctx, { house: l.house, cell });
-      drawPet(ctx, {
+      if (skin && loadedSkin?.png === skin && l.pose !== "egg") {
+        // A single private picture stays square; basic pose motion does not
+        // pretend to be an articulated sprite sheet.
+        const animated = mode === "fps30" && !frozen;
+        const jumping = l.pose === "happy" || l.pose === "train" || l.pose === "evolve";
+        const bob = animated && l.pose !== "sleep" ? Math.abs(Math.sin(tick / (jumping ? 4 : 12))) * (jumping ? cell : cell / 4) : 0;
+        const side = cell * (16 + Math.min(3, l.stage) * 2);
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(loadedSkin.image, (cell * SCENE.w - side) / 2, SCENE.ground * cell - side - bob, side, side);
+        ctx.restore();
+      } else drawPet(ctx, {
         species: l.species,
         stage: l.stage,
         pose: l.pose,
@@ -99,7 +121,7 @@ export function PetCanvas({
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [mode, width, frozen, pose, species, stage, facing, house, showRoom]);
+  }, [mode, width, frozen, pose, species, stage, facing, house, showRoom, skin, loadedSkin]);
 
   useEffect(() => {
     const onChange = () => setHidden(document.hidden);

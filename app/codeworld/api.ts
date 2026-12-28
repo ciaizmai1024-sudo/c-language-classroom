@@ -78,6 +78,8 @@ export interface LearningView {
 
 export interface CwSave {
   learning?: LearningView | null;
+  skin?: { unlockLevel: number; unlocked: boolean; updated: number | null };
+  care?: Record<string, { blocked: string | null; effects: Record<string, number>; xp: number; usedItem: string | null }> | null;
   species: string;
   speciesName: string;
   element: string;
@@ -123,6 +125,7 @@ export interface CwConfig {
     practice: { level: number; label: string; coins: number; energy: number; xp: number }[];
     arena: { coins: number; energy: number; xp: number };
     promotion: { coins: number; energy: number; xp: number };
+    taskCare?: { energy: number; food: number };
   };
 }
 
@@ -173,6 +176,7 @@ export interface CwSubmitView {
     energy: number;
     energyCapped?: boolean;
     energyAfter?: number;
+    items?: Record<string, number>;
     key: string;
   } | null;
 }
@@ -207,6 +211,9 @@ export const codeworldApi = {
     ),
   evolve: () => post<{ save: CwSave }>("/api/codeworld/pet/evolve", {}),
   learningPath: (path: string) => post<{ save: CwSave }>("/api/codeworld/pet/learning-path", { path }),
+  skin: () => request<{ png: string | null }>("/api/codeworld/pet/skin"),
+  uploadSkin: (png: string) => post<{ save: CwSave; png: string }>("/api/codeworld/pet/skin", { png }),
+  removeSkin: () => post<{ save: CwSave; png: null }>("/api/codeworld/pet/skin/remove", {}),
   buy: (item: string, qty: number) => post<{ save: CwSave }>("/api/codeworld/shop/buy", { item, qty }),
   buyHouse: (house: string) => post<{ save: CwSave }>("/api/codeworld/house/buy", { house }),
   tasks: () => request<{ tasks: CwTask[] }>("/api/codeworld/tasks"),

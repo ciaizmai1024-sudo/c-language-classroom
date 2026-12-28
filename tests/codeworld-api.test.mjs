@@ -12,12 +12,16 @@ import { once } from "node:events";
 import { TASKS } from "../lib/codeworld/tasks.mjs";
 import {
   SPECIES,
+  SKIN_UNLOCK_LEVEL,
+  TASK_CARE_SUPPLY,
+  xpForLevel,
   ITEMS,
   PRACTICE_REWARDS,
   ARENA_WIN_REWARD,
   PROMOTION_WIN_REWARD,
 } from "../lib/codeworld/game.mjs";
 import { questions } from "../server/questions.mjs";
+import { makeSkin } from "./skin-fixture.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "codeworld-api-"));
 const password = "Codeworld-Password-123!";
@@ -299,6 +303,7 @@ test("正式任务：服务端重跑，客户端不传测试输入；奖励只�
   assert.equal(one.cases.length < task("cw-if-04").cases.length, true, "有用例没公开（防背答案）");
   assert.equal(one.progress, null);
 
+  const careBefore = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
   const first = await ok(
     "/api/codeworld/tasks/submit",
     "POST",
@@ -312,6 +317,10 @@ test("正式任务：服务端重跑，客户端不传测试输入；奖励只�
   assert.equal(first.reward.coins, Math.round(task("cw-if-04").reward.coins * 1.15));
   assert.equal(first.reward.xp, task("cw-if-04").reward.xp);
   assert.equal(first.rewarded, true);
+  assert.equal(first.reward.items.food,TASK_CARE_SUPPLY.food);
+  const careAfter = (await ok("/api/codeworld/save", "GET", undefined, "cw_a")).save;
+  assert.equal(careAfter.inventory.food,careBefore.inventory.food+TASK_CARE_SUPPLY.food);
+  assert.equal(careAfter.energy,Math.min(100,careBefore.energy+TASK_CARE_SUPPLY.energy));
 
   const again = await ok(
     "/api/codeworld/tasks/submit",
@@ -323,6 +332,9 @@ test("正式任务：服务端重跑，客户端不传测试输入；奖励只�
   assert.equal(again.rewarded, false);
   assert.equal(again.reward, null);
   assert.equal(again.progress.attempts, 2);
+  const careReplay = (await ok("/api/codeworld/save","GET",undefined,"cw_a")).save;
+  assert.equal(careReplay.inventory.food,careAfter.inventory.food);
+  assert.equal(careReplay.energy,careAfter.energy);
 
   const wrong = await ok(
     "/api/codeworld/tasks/submit",
@@ -775,4 +787,41 @@ test("学习奖励：不同票据的同题不刷奖、错题首次纠正、七�
   assert.equal(again.reward,undefined);
   const current=(await ok("/api/codeworld/save","GET",undefined,"cw_b")).save;
   assert.equal(current.learning.corrected,firstSave.learning.corrected+1);
+});
+
+test("私有皮肤：等级门槛、本人上传/替换/恢复、跨学生隔离、拒绝异常图、存档不变", async () => {
+  sql("UPDATE codeworld_saves SET level=?,xp=? WHERE user_id='cw_a'",SKIN_UNLOCK_LEVEL-1,xpForLevel(SKIN_UNLOCK_LEVEL-1));
+  const png=makeSkin({metadata:true});
+  const [locked]=await api("/api/codeworld/pet/skin","POST",{png},"cw_a");
+  assert.equal(locked,403);
+  const [anonymous]=await api("/api/codeworld/pet/skin","GET",undefined,undefined);
+  assert.equal(anonymous,401);
+  const [teacher]=await api("/api/codeworld/pet/skin","GET",undefined,"cw_teacher");
+  assert.equal(teacher,403);
+  sql("UPDATE codeworld_saves SET level=?,xp=? WHERE user_id IN ('cw_a','cw_b')",SKIN_UNLOCK_LEVEL,xpForLevel(SKIN_UNLOCK_LEVEL));
+  const before=(await ok("/api/codeworld/save","GET",undefined,"cw_a")).save;
+  assert.equal(before.skin.unlocked,true);
+  assert.equal(before.skin.updated,null);
+  const uploaded=await ok("/api/codeworld/pet/skin","POST",{png,userId:"cw_b"},"cw_a");
+  assert.ok(uploaded.save.skin.updated);
+  assert.notEqual(uploaded.png,png);
+  const loaded=await call("/api/codeworld/pet/skin","GET",undefined,"cw_a");
+  assert.equal(loaded.status,200);
+  assert.match(loaded.headers.get("cache-control"),/no-store/);
+  assert.equal((await loaded.json()).png,uploaded.png);
+  const other=await ok("/api/codeworld/pet/skin?userId=cw_a","GET",undefined,"cw_b");
+  assert.equal(other.png,null);
+  assert.equal(uploaded.save.png,undefined);
+  const [bad]=await api("/api/codeworld/pet/skin","POST",{png:"data:image/svg+xml,invalid"},"cw_a");
+  assert.equal(bad,400);
+  assert.equal((await ok("/api/codeworld/pet/skin","GET",undefined,"cw_a")).png,uploaded.png);
+  const replaced=await ok("/api/codeworld/pet/skin","POST",{png:makeSkin({pixel:60})},"cw_a");
+  assert.notEqual(replaced.png,uploaded.png);
+  assert.equal(rows("SELECT COUNT(*) n FROM codeworld_skins")[0].n,1);
+  const removed=await ok("/api/codeworld/pet/skin/remove","POST",{},"cw_a");
+  assert.equal(removed.png,null);
+  assert.equal(removed.save.skin.updated,null);
+  for (const key of ["petName","stage","level","xp","coins","hunger","mood","energy","house"]) assert.equal(removed.save[key],before[key],key);
+  assert.deepEqual(removed.save.inventory,before.inventory);
+  assert.equal(rows("SELECT COUNT(*) n FROM codeworld_skins")[0].n,0);
 });

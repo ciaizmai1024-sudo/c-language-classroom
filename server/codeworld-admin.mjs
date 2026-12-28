@@ -19,6 +19,7 @@ const CODEWORLD_TABLES = [
   "codeworld_submissions",
   "codeworld_reward_log",
   "codeworld_action_log",
+  "codeworld_skins",
 ];
 
 const arg = (name) => {

@@ -170,6 +170,19 @@ export const MIGRATIONS = [
       );
     },
   },
+  {
+    version: 3,
+    name: 'codeworld-private-skin',
+    title: '学生私有宠物皮肤：单账号一张规范化小图，不修改原存档',
+    up: [
+      `CREATE TABLE IF NOT EXISTS codeworld_skins (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        png TEXT NOT NULL CHECK(length(png) BETWEEN 1 AND 109228),
+        updated INTEGER NOT NULL
+      )`,
+    ],
+    down: ['DROP TABLE IF EXISTS codeworld_skins'],
+  },
 ];
 
 function runMigrationAction(db, action) {

@@ -466,3 +466,16 @@
 .cw-skill progress::-webkit-progress-bar { background: #e5ecf1; }
 .cw-skill progress::-webkit-progress-value { background: #43864f; }
 .cw-skill progress::-moz-progress-bar { background: #43864f; }
+
+.cw-care-guide, .cw-skin { background: #f6fbfd; border: 1px solid #b9cddd; border-radius: 12px; padding: 12px; margin: 12px 0; color: #263a4e; }
+.cw-care-guide h4, .cw-skin h4 { margin: 0 0 8px; font-size: 1rem; font-weight: 650; }
+.cw-care-guide p, .cw-skin p { margin: 5px 0 8px; font-size: .87rem; line-height: 1.5; }
+.cw-care-tip { background: #e5f4ec; border-radius: 8px; padding: 9px; }
+.cw-care-guide details { font-size: .87rem; line-height: 1.5; margin: 7px 0; }
+.cw-care-guide ol { padding-left: 1.3rem; margin: 7px 0; }
+.cw-care-guide li { margin-bottom: 6px; }
+.cw-action-effects { display:block; margin-top:3px;color:#315d49;font-size:.78rem; }
+.cw-skin-preview { display:block; object-fit:contain; border:1px solid #bbcada; border-radius:12px; background: repeating-conic-gradient(#dfe8ef 0% 25%,#fff 0% 50%) 50%/16px 16px; margin: 8px 0; }
+.cw-skin-input { display:block; padding:8px 0; font-size:.86rem; }
+.cw-skin-input input { display:block; max-width:100%; margin-top:6px; }
+.cw-skin > small { display:block; color:#556b7f; line-height:1.4; }

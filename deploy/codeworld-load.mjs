@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { TASKS } from '../lib/codeworld/tasks.mjs';
+import { SKIN_UNLOCK_LEVEL, xpForLevel } from '../lib/codeworld/game.mjs';
+import { makeSkin } from '../tests/skin-fixture.mjs';
+import { normalizeSkin } from '../lib/codeworld/skin.mjs';
 
 const scenarios = process.argv.slice(2).map(Number);
 if (!scenarios.length || scenarios.some((n) => !Number.isInteger(n) || n < 1 || n > 100))
@@ -100,6 +103,18 @@ async function scenario(count) {
     await cw('grade', 'POST', 'tasks/submit', submit, (v) => { assert.equal(v.result.passed, true); assert.equal(v.rewarded, true); });
     await cw('grade replay', 'POST', 'tasks/submit', submit, (v) => { assert.equal(v.result.passed, true); assert.equal(v.rewarded, false); });
     await cw('restore', 'GET', 'save', null, (v, a) => { assert.equal(v.save.petName, a.id); assert.equal(v.save.learning.passedTasks, 1); });
+    // Elevate only the load fixture, not real accounts, then simulate the
+    // bounded raster upload with nearly incompressible synthetic test pixels.
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import {run} from './server/db.mjs';
+      run("UPDATE codeworld_saves SET level=?,xp=? WHERE user_id LIKE 'load-%'", ${SKIN_UNLOCK_LEVEL}, ${xpForLevel(SKIN_UNLOCK_LEVEL)});
+    `], { env, timeout:5000 });
+    const skin=normalizeSkin(makeSkin({noise:true}));
+    await cw('skin upload','POST','pet/skin',()=>({png:skin}), (v,a)=>{
+      assert.equal(v.save.petName,a.id); assert.ok(v.save.skin.updated); assert.equal(v.png,skin);
+    });
+    await cw('skin read','GET','pet/skin',null,v=>assert.equal(v.png,skin));
+    await cw('skin restore','POST','pet/skin/remove',()=>({}),v=>assert.equal(v.save.skin.updated,null));
     const endRssKiB = rss();
     console.log(JSON.stringify({ concurrentStudents: count, idleRssKiB, peakSampledRssKiB: Math.max(peakRssKiB, endRssKiB), endRssKiB, rssSampleIntervalMs: 75, phases }, null, 2));
   } finally {

@@ -8,6 +8,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { SKIN_UNLOCK_LEVEL, xpForLevel } from '../lib/codeworld/game.mjs';
+import { makeSkin } from '../tests/skin-fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const dir = mkdtempSync(join(tmpdir(), 'cw-browser-'));
@@ -63,6 +65,10 @@ try {
   await student.getByPlaceholder('宠物名字').fill('火花');
   await student.getByRole('button', { name: '孵化并起名' }).click();
   await student.getByText(/火花 出壳了/).waitFor();
+  await student.getByRole('heading', { name: '📖 新手养成指南' }).waitFor();
+  await student.getByText(/等级 5 解锁/).waitFor();
+  assert.equal(await student.getByLabel('选择皮肤图片').count(), 0);
+
   const route = student.getByRole('button', { name: /策略伙伴/ });
   await route.click();
   await student.getByText('成长方向已保存，已有技能和金币都保留。').waitFor();
@@ -160,13 +166,74 @@ try {
     assert.equal(await student.locator('.cw-canvas').count(), 1);
   }
   const heapAfter = await heap();
+  // Only this script's disposable SQLite fixture is changed to exercise the unlock.
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import {run} from './server/db.mjs';
+    run("UPDATE codeworld_saves SET level=?,xp=? WHERE user_id='smoke-student'", ${SKIN_UNLOCK_LEVEL}, ${xpForLevel(SKIN_UNLOCK_LEVEL)});
+  `], {env,timeout:5000});
+  await student.reload();
+  await student.getByRole('tab', {name:'CodeWorld',exact:true}).click();
+  const file=student.getByLabel('选择皮肤图片');
+  await file.waitFor();
+  await student.evaluate(() => {
+    window.__cwTestSkinDraws = 0;
+    const original=CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage=function(...args) {
+      if(args[0] instanceof HTMLImageElement && args[0].src.startsWith('data:image/png;base64,')) { window.__cwTestSkinDraws++; this.canvas.dataset.testSkinDrawn='yes'; }
+      return original.apply(this,args);
+    };
+  });
+  let skinPosts=0;
+  student.on('request',req=>{
+    if(req.method()==='POST' && new URL(req.url()).pathname==='/api/codeworld/pet/skin') skinPosts++;
+  });
+  await file.setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:Buffer.from(makeSkin({metadata:true}),"base64")});
+  await student.getByAltText('待保存皮肤预览').waitFor();
+  assert.equal(skinPosts,0);
+  const uploaded=student.waitForResponse(r=>r.url().endsWith('/api/codeworld/pet/skin') && r.request().method()==='POST');
+  await student.getByRole('button',{name:'确认保存皮肤'}).click();
+  assert.equal((await uploaded).status(),200);
+  await student.getByAltText('已保存的私有皮肤').waitFor();
+  assert.equal(skinPosts,1);
+  await student.waitForFunction(()=>window.__cwTestSkinDraws>0);
+  const drawsBefore=await student.evaluate(()=>window.__cwTestSkinDraws);
+  await student.getByRole('tab',{name:'任务',exact:true}).click();
+  await student.getByRole('textbox',{name:'教学代码'}).waitFor();
+  await student.waitForFunction(n=>window.__cwTestSkinDraws>n && !!document.querySelector('.cw-canvas[data-test-skin-drawn=yes]'),drawsBefore);
+  await student.getByRole('tab',{name:'萌宠',exact:true}).click();
+
+  await student.reload();
+  await student.getByRole('tab',{name:'CodeWorld',exact:true}).click();
+  await student.getByAltText('已保存的私有皮肤').waitFor();
+  // The browser, not the server, converts JPEG/WebP to the bounded PNG.
+  for (const mimeType of ['image/jpeg','image/webp']) {
+    const encoded=await student.evaluate(mime=>{
+      const c=document.createElement('canvas');c.width=80;c.height=100;
+      const ctx=c.getContext('2d');ctx.fillStyle='#36a973';ctx.fillRect(0,0,80,100);
+      const url=c.toDataURL(mime);if(!url.startsWith('data:'+mime+';base64,'))throw new Error('fixture conversion failed');
+      return url.split(',')[1];
+    },mimeType);
+    await student.getByLabel('选择皮肤图片').setInputFiles({name:mimeType==='image/jpeg'?'synthetic.jpg':'synthetic.webp',mimeType,buffer:Buffer.from(encoded,'base64')});
+    await student.getByAltText('待保存皮肤预览').waitFor();
+    const res=student.waitForResponse(r=>r.url().endsWith('/api/codeworld/pet/skin') && r.request().method()==='POST');
+    await student.getByRole('button',{name:'确认保存皮肤'}).click();
+    assert.equal((await res).status(),200);
+    await student.getByAltText('已保存的私有皮肤').waitFor();
+  }
+  await student.getByRole('button',{name:'恢复原版皮肤'}).click();
+  const deleted=student.waitForResponse(r=>r.url().endsWith('/api/codeworld/pet/skin/remove'));
+  await student.getByRole('button',{name:'确认恢复'}).click();
+  assert.equal((await deleted).status(),200);
+  await student.getByText('已恢复原版外观，养成进度保留。').waitFor();
+  assert.equal(await student.getByAltText('已保存的私有皮肤').count(),0);
+
   await teacher.getByRole('button', { name: '开放中，点击关闭' }).click();
   await teacher.getByRole('button', { name: '已关闭，点击开放' }).waitFor();
   const blocked = await student.context().request.get(`${base}/api/codeworld/save`);
   assert.equal(blocked.status(), 403);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({
-    passed: true, chromium: browser.version(), coldPageResourceTiming: chunks, drawing,
+    passed: true, privateSkin: 'level gate, preview without upload, PNG/JPEG/WebP upload, canvas in preview, reload, restore', chromium: browser.version(), coldPageResourceTiming: chunks, drawing,
     taskExitCycles: 6, rendererJsHeapAfterGcBytes: { before: heapBefore, after: heapAfter },
     workerResourceTimingLastEntryPerVisit: warmEntries,
   }, null, 2));

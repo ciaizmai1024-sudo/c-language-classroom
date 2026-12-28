@@ -9,6 +9,8 @@ import {
   HOUSES,
   ITEMS,
   MAX_STAGE,
+  SKIN_UNLOCK_LEVEL,
+  TASK_CARE_SUPPLY,
   NAME_MAX,
   NAME_MIN,
   PET_ACTIONS,
@@ -27,6 +29,7 @@ import {
 import { GRADE_LIMITS, TASKS, TASK_SET_VERSION, publicTask } from "../lib/codeworld/tasks.mjs";
 import { LANGUAGE_TAG, gradeSubmission } from "../lib/codeworld/grader.mjs";
 import { PATHS, REVIEW_REWARD, learningView, practiceRewardKind } from "../lib/codeworld/learning.mjs";
+import { normalizeSkin } from "../lib/codeworld/skin.mjs";
 
 export { TASK_SET_VERSION as taskRev, LANGUAGE_TAG };
 
@@ -212,11 +215,62 @@ export function selectLearningPath(user, path) {
   });
 }
 
+function skinState(s) {
+  const row = get("SELECT updated FROM codeworld_skins WHERE user_id=?", s.user_id);
+  return { unlockLevel: SKIN_UNLOCK_LEVEL, unlocked: !!s.hatched && s.level >= SKIN_UNLOCK_LEVEL, updated: row?.updated ?? null };
+}
+function requireSkinAccess(user) {
+  requireOpen(user);
+  const s = saveRow(user.id);
+  if (!s?.hatched) fail(409, "请先孵化宠物。");
+  if (s.level < SKIN_UNLOCK_LEVEL) fail(403, `宠物达到 ${SKIN_UNLOCK_LEVEL} 级后才能自定义皮肤。`);
+  return s;
+}
+export function getSkin(user) {
+  requireSkinAccess(user);
+  return { png: get("SELECT png FROM codeworld_skins WHERE user_id=?", user.id)?.png ?? null };
+}
+export function setSkin(user, encoded) {
+  requireSkinAccess(user);
+  const png = normalizeSkin(encoded); // bounded decode outside the write transaction
+  return tx(() => {
+    requireSkinAccess(user);
+    const now = Date.now();
+    run(`INSERT INTO codeworld_skins(user_id,png,updated) VALUES(?,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET png=excluded.png,updated=MAX(codeworld_skins.updated+1,excluded.updated)`, user.id,png,now);
+    return { save: publicSave(user.id), png };
+  });
+}
+export function removeSkin(user) {
+  // The student must be able to remove their own optional skin even if a later
+  // level correction puts them below the unlock threshold.
+  requireOpen(user);
+  return tx(() => {
+    if (!saveRow(user.id)?.hatched) fail(409, "请先孵化宠物。");
+    run("DELETE FROM codeworld_skins WHERE user_id=?",user.id);
+    return { save: publicSave(user.id), png: null };
+  });
+}
+
+function carePreview(s, have) {
+  return Object.fromEntries(Object.keys(PET_ACTIONS).map(action => {
+    const d = actionDelta(s.species, action, have);
+    const blocked = actionBlocked(s, action, have);
+    return [action, {
+      blocked,
+      effects: Object.fromEntries(Object.entries(d.delta).map(([key, amount]) => [key, clampStat(s[key] + amount) - s[key]])),
+      xp: d.xp,
+      usedItem: d.usedItem ?? d.rule.item ?? null,
+    }];
+  }));
+}
+
 export function publicSave(userId) {
   const s = saveRow(userId);
   if (!s) return null;
   const species = SPECIES[s.species];
   const nextStage = stageRequirement(s.species, s.stage + 1);
+  const have = inventory(s.user_id);
   return {
     species: s.species,
     speciesName: species.name,
@@ -240,7 +294,9 @@ export function publicSave(userId) {
     nextStage,
     canEvolve:
       s.stage < MAX_STAGE && !!nextStage && s.level >= nextStage.level && s.coins >= nextStage.coins,
-    inventory: inventory(s.user_id),
+    inventory: have,
+    skin: skinState(s),
+    care: s.hatched ? carePreview(s, have) : null,
     learning: s.hatched ? learningFor(userId) : null,
     created: s.created,
     updated: s.updated,
@@ -282,6 +338,7 @@ export function configFor(user) {
       practice: Object.values(PRACTICE_REWARDS).map((r) => ({ ...r })),
       arena: { ...ARENA_WIN_REWARD },
       promotion: { ...PROMOTION_WIN_REWARD },
+      taskCare: { ...TASK_CARE_SUPPLY },
     },
   };
 }
@@ -667,9 +724,14 @@ export function submitTask(user, taskId, code, { log = true } = {}) {
         ref: taskId,
         coins: task.reward.coins,
         xp: task.reward.xp,
+        energy: TASK_CARE_SUPPLY.energy,
         now,
         house: s.house,
       });
+      if (reward) {
+        grantItems(user.id, { food: TASK_CARE_SUPPLY.food }, now);
+        reward.items = { food: TASK_CARE_SUPPLY.food };
+      }
       run(
           "UPDATE codeworld_task_progress SET first_passed=? WHERE user_id=? AND task_id=? AND first_passed=0",
           now,
